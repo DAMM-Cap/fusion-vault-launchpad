@@ -152,6 +152,7 @@ def test_verifier_rows_pass_after_handoff_and_fail_when_broken(mainnet_fork: Anv
     guardian = int(Roles.GUARDIAN_ROLE)
     _grant(w3, access_manager, DEPLOYER, atomist, DEPLOYER, 0)
     _grant(w3, access_manager, DEPLOYER, fuse_manager, DEPLOYER, 0)
+    _grant(w3, access_manager, DEPLOYER, int(Roles.WHITELIST_ROLE), DEPLOYER, 0)
 
     active = _active_fuses(w3, deploy_ctx)
     assert len(active) >= 2, f"need two active whitelist fuses, found {active}"
@@ -239,6 +240,39 @@ def test_verifier_rows_pass_after_handoff_and_fail_when_broken(mainnet_fork: Anv
     _assert_contains(passed, "ok", f"delay={ATOMIST_DELAY}s", "execution delay enumerated from RoleGranted")
     _assert_contains(passed, "ok", APPOINTED, "appointed holder enumerated")
     assert not any("still holds" in msg for msg in passed["fail"]), _report_text(passed)
+
+    def _mode_cfg(temporary: bool) -> StrategyConfig:
+        return StrategyConfig(raw={
+            **cfg.raw,
+            "vault": {**cfg.raw["vault"], "deployer_temporary_owner": temporary},
+            "roles": {"grants": [
+                *cfg.raw["roles"]["grants"],
+                {"role": "WHITELIST_ROLE", "account": DEPLOYER, "execution_delay_seconds": 0},
+                {"role": "GUARDIAN_ROLE", "account": DEPLOYER, "execution_delay_seconds": 0},
+            ]},
+        }, path=cfg.path)
+
+    mode_a = verify(
+        _mode_cfg(True), deploy_ctx, session, instance_dict, since_block=since, deployer=DEPLOYER,
+    )
+    print("mode A grant report:\n" + _report_text(mode_a), flush=True)
+    _assert_contains(mode_a, "ok", "WHITELIST_ROLE renounced by the handoff", "Mode A names the observed renounce")
+    assert not any(
+        "WHITELIST_ROLE" in msg and "skipped on the signing page" in msg for msg in mode_a["warn"]
+    ), _report_text(mode_a)
+    _assert_contains(mode_a, "warn", "GUARDIAN_ROLE", "Mode A does not invent a renounce")
+    _assert_contains(mode_a, "warn", "skipped on the signing page", "a deployer grant with no revoke stays skipped")
+    assert not any("GUARDIAN_ROLE renounced by the handoff" in msg for msg in mode_a["ok"]), _report_text(mode_a)
+
+    mode_b = verify(
+        _mode_cfg(False), deploy_ctx, session, instance_dict, since_block=since, deployer=DEPLOYER,
+    )
+    print("mode B grant report:\n" + _report_text(mode_b), flush=True)
+    _assert_contains(mode_b, "warn", "WHITELIST_ROLE", "Mode B names the missing whitelist grant")
+    _assert_contains(mode_b, "warn", "skipped on the signing page", "Mode B still warns a missing deployer grant")
+    assert not any(
+        "renounced by the handoff" in msg for msg in mode_b["ok"] + mode_b["warn"]
+    ), _report_text(mode_b)
 
     def snap() -> str:
         return w3.provider.make_request("evm_snapshot", [])["result"]

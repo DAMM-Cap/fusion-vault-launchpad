@@ -58,26 +58,28 @@ def role_grant_findings(
     is_member,
     deployer_temporary_owner: bool,
     deployer: str | None,
+    revoked: set[tuple[int, str]] | None = None,
 ) -> tuple[list[str], list[str]]:
     """(ok, warn) for the ``roles.grants`` read-back.
 
-    When ``deployer_temporary_owner`` is true, a grant whose account is the
-    deployer and who is not a member was renounced by ``13_mode_a_handoff``.
-    Step 10 grants ``WHITELIST_ROLE`` to that account; the handoff renounces
-    every role the deployer holds. That absence is not a signature skipped on
-    the signing page. A grant to any other account that is absent is still
-    missing. A grant the deployer still holds is present: the handoff has not
-    renounced it, and the deployer-holds-no-role row reports that separately.
+    A Mode A grant whose account is the deployer is ``renounced by the handoff``
+    only when that pair has a ``RoleRevoked`` since the clone block and the
+    account no longer holds the role. Step 10 grants ``WHITELIST_ROLE`` to the
+    deployer; ``13_mode_a_handoff`` renounces it. A missing deployer grant with
+    no revoke, and every grant to another account, stays skipped. A grant the
+    deployer still holds is present.
     """
     present = 0
     missing: list[str] = []
     deferred: list[str] = []
     renounced: list[str] = []
     deployer_l = deployer.lower() if deployer else None
+    revoked_pairs = {(int(role), account.lower()) for role, account in (revoked or set())}
     for grant in grants:
         role = grant["role"]
         account = grant.get("account") or ""
         try:
+            role_id = resolve_role_id(role)
             held = is_member(role, account)
         except Exception:
             # Unknown role name or RPC backend lag — not a handoff renounce.
@@ -87,7 +89,12 @@ def role_grant_findings(
             present += 1
         elif grant_is_deferred(grant):
             deferred.append(role)
-        elif deployer_temporary_owner and deployer_l and account.lower() == deployer_l:
+        elif (
+            deployer_temporary_owner
+            and deployer_l
+            and account.lower() == deployer_l
+            and (role_id, account.lower()) in revoked_pairs
+        ):
             renounced.append(role)
         else:
             missing.append(role)
@@ -211,8 +218,23 @@ def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None, d
     except Exception as e:
         _warn(f"withdraw_window read failed: {e}")
 
-    # 4. roles. A Mode A grant whose account is the deployer and who no longer
-    # holds it was renounced by 13_mode_a_handoff, not skipped on the signing page.
+    # 4. roles. Read RoleGranted/RoleRevoked once. A Mode A grant whose account
+    # is the deployer is renounced by the handoff only when that log has a
+    # RoleRevoked for the pair. The same log feeds the deployer row below.
+    role_events: list | None = None
+    role_events_error: Exception | None = None
+    try:
+        role_events = _role_events(
+            session.ctx.web3, instance["access_manager"], vault_addr, since_block,
+        )
+    except Exception as exc:
+        role_events_error = exc
+    revoked = {
+        (int(event[1]), str(event[2]).lower())
+        for event in role_events or []
+        if event[0] == "revoked"
+    }
+
     def _holds(role, account):
         role_id = resolve_role_id(role)
         addr = Web3.to_checksum_address(account)
@@ -224,6 +246,7 @@ def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None, d
         is_member=_holds,
         deployer_temporary_owner=temporary,
         deployer=_audit_deployer(session, deployer),
+        revoked=revoked,
     )
     for msg in oks:
         _ok(msg)
@@ -375,7 +398,9 @@ def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None, d
                 "did not record owner_model.deployer"
             )
         else:
-            events = _role_events(session.ctx.web3, instance["access_manager"], vault_addr, since_block)
+            if role_events_error is not None:
+                raise role_events_error
+            events = role_events or []
             holdings = role_table(events)
             granted: set[tuple[int, str]] = set()
             for grant in cfg.raw.get("roles", {}).get("grants", []):

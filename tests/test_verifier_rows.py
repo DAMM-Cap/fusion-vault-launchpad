@@ -4,6 +4,7 @@ from pathlib import Path
 
 from deploy.config import StrategyConfig
 from deploy.context import load_context
+from deploy.roles import resolve_role_id
 from deploy.verification import _audit_deployer, _check_fuses_row, recorded_deployer, role_grant_findings
 
 
@@ -97,6 +98,7 @@ def test_mode_a_deployer_grant_is_renounced_not_skipped():
 
     oks, warns = role_grant_findings(
         grants, is_member=is_member, deployer_temporary_owner=True, deployer=DEPLOYER.lower(),
+        revoked={(resolve_role_id("WHITELIST_ROLE"), DEPLOYER.lower())},
     )
     text = " ".join(oks + warns)
     assert "WHITELIST_ROLE renounced by the handoff" in text
@@ -111,6 +113,7 @@ def test_mode_a_grant_to_another_account_is_still_missing():
     oks, warns = role_grant_findings(
         grants, is_member=lambda role, account: False,
         deployer_temporary_owner=True, deployer=DEPLOYER,
+        revoked={(resolve_role_id("WHITELIST_ROLE"), DEPLOYER.lower())},
     )
     warn = " ".join(warns)
     assert "GUARDIAN_ROLE" in warn and "skipped on the signing page" in warn
@@ -123,6 +126,17 @@ def test_mode_b_absent_deployer_grant_is_still_skipped():
         [{"role": "WHITELIST_ROLE", "account": DEPLOYER}],
         is_member=lambda role, account: False,
         deployer_temporary_owner=False, deployer=DEPLOYER,
+        revoked={(resolve_role_id("WHITELIST_ROLE"), DEPLOYER.lower())},
+    )
+    assert any("WHITELIST_ROLE" in msg and "skipped on the signing page" in msg for msg in warns)
+    assert not any("renounced by the handoff" in msg for msg in oks)
+
+
+def test_mode_a_missing_deployer_grant_without_revoke_is_still_skipped():
+    oks, warns = role_grant_findings(
+        [{"role": "WHITELIST_ROLE", "account": DEPLOYER}],
+        is_member=lambda role, account: False,
+        deployer_temporary_owner=True, deployer=DEPLOYER, revoked=set(),
     )
     assert any("WHITELIST_ROLE" in msg and "skipped on the signing page" in msg for msg in warns)
     assert not any("renounced by the handoff" in msg for msg in oks)
