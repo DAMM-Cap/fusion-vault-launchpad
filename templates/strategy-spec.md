@@ -70,6 +70,7 @@ Ownership model: `deployer_temporary_owner` = `true` / `false`, because:
 ## 7. Fees `[client]`
 
 - **DAO fee package index**: `<n>` (immutable; confirmed with `getDaoFeePackage` on `<date>`)
+- **Expected DAO fee package**: management `<units>` / performance `<units>` / recipient `<address>` (omit to use plain clone; 10000 = 100%)
 - **Supplemental fees**: management `<bps>`, performance `<bps>`
 - **Recipients**: `<address>` `<split_bps>`
 

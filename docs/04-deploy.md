@@ -9,7 +9,7 @@ Steps run in this order. The **index** is what `--from-step` and `--only-step` t
 | Idx | Step | What it does | Signer needs |
 |---|---|---|---|
 | 0 | `00_dry_run_report` | prints the plan header | — |
-| 1 | `01_clone` | `FusionFactory.clone(...)` → vault, access manager, fee/rewards/withdraw/context/price managers. Previews the deterministic addresses via `eth_call` first. | gas |
+| 1 | `01_clone` | `FusionFactory.clone(...)` → vault, access manager, fee/rewards/withdraw/context/price managers. Previews the deterministic addresses via `eth_call` first. When `vault.expected_dao_fee_package` is set, calls `cloneWithExpectedFees` instead and reverts if that package differs; a factory without the function fails before sending. | gas |
 | 2 | `01b_bootstrap_roles` | grants the **deployer** every role listed in `roles.grants` so one signer can run the pipeline | OWNER (from clone) |
 | 3 | `01c_total_supply_cap` | sets the cap from `total_supply_cap_underlying` using the vault's own `decimals()` | ATOMIST |
 | 4 | `02_add_fuses` | `addFuses` for every `fuses[].name`, gated on the on-chain `FuseWhitelist` | FUSE_MANAGER |
@@ -255,3 +255,28 @@ The three bold rows are the **critical hazards**. They are read from the vault's
 | Someone changed configuration by hand on-chain | update the JSON to match, then reconcile the state file's `config_hash` (`deploy/state.py::hash_config`) instead of discarding state |
 | Need to redo one step | `--only-step N --broadcast …` |
 | Wrong chain by accident | the chain-id guard stops it; fix `RPC_URL` |
+
+## 7a. What a failed `01_clone` step tells you
+
+The clone is the one step that creates the vault, so its error message is written to say exactly whether a transaction reached the chain. Read the message, do not guess:
+
+| Message contains | What happened | What to do |
+|---|---|---|
+| `Nothing was sent.` | The preview `eth_call` (or the v11 selector check) reverted before anything was signed. No transaction exists. | Fix the cause (usually `vault.expected_dao_fee_package` not matching the on-chain package, or a pre-v11 factory) and re-run. Nothing to reconcile. |
+| `It would revert, not sent.` | The preview passed but the gas estimate inside `send()` reverted — the DAO package changed between preview and inclusion. No transaction was posted; the signer's nonce is unchanged. | Re-read the package and re-run. Nothing to reconcile. |
+| `reverted on chain. State was not updated.` | A transaction landed and reverted. The vault was not created; the nonce advanced. | Fix the cause and re-run; the state file holds no clone, so the re-run clones afresh. |
+| `its outcome is unknown … before rerunning` | The transaction was posted but its receipt never confirmed (a timeout or a dropped connection). It **may still land**. Nothing was recorded. | Look up the printed tx hash (or the signer's nonce) on-chain **before** re-running, so a resend cannot create a second vault. |
+| `receipt could not be decoded … nothing was recorded` | The clone landed but its receipt did not parse into a `FusionInstance`. The vault may exist. | Look up the transaction, record the real addresses by hand, and reconcile the state file before re-running. |
+| `the mined clone receipt holds different addresses than the preview … do not re-clone` | The clone landed with addresses that differ from the preview. The **mined** addresses were recorded, so a resume skips the clone. | Reconcile the difference out of band; never re-clone. |
+
+The addresses recorded in `.deploy-state/<name>.json` always come from the mined receipt, never from the preview, so a resume can never re-clone a vault that already exists.
+
+These outcomes are covered by a dedicated mainnet-fork regression suite under `fork_tests/`, which is excluded from the default `pytest` run. It needs anvil and an archive RPC (never commit the URL):
+
+```bash
+RUN_FORK_TESTS=1 ETH_RPC_URL=<mainnet archive RPC> \
+    python -m pytest fork_tests/ -q
+```
+
+The shared anvil harness lives in `fork_tests/conftest.py`: one fork per module pinned to a known FusionFactory v11 block, plus an `anvil_fork` factory for a different block or chain.
+
