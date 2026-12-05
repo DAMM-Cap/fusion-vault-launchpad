@@ -12,15 +12,7 @@ def pytest_sessionfinish(session, exitstatus):
     modules (deploy.cli, deploy.sdk_session, the step modules) import the SDK at module
     level, so a unit test that imports them passes locally and fails in CI. Catch that
     here, where the SDK happens to be installed. (test_roles may importorskip the SDK
-    itself for a cross-check; that is fine.)
-
-    fork_tests/ imports those modules on purpose. ``pytest .`` collects them (and skips
-    them unless RUN_FORK_TESTS=1) but still imports the modules, so this check only runs
-    when the session did not collect fork_tests/. CI uses testpaths=tests and still
-    catches a unit test that imports them.
-    """
-    if any("fork_tests" in Path(str(item.fspath)).parts for item in session.items):
-        return
+    itself for a cross-check; that is fine.)"""
     offenders = [m for m in sys.modules if m in ("deploy.cli", "deploy.sdk_session") or m.startswith("deploy.steps")]
     if offenders:
         print(f"\nERROR: unit tests imported SDK-dependent modules {offenders}; keep the unit suite SDK-free (CONTRIBUTING.md)")
