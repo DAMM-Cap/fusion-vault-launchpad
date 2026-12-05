@@ -63,6 +63,7 @@ Before a **live** broadcast, `deploy/guards.py` additionally refuses any configu
 | `total_supply_cap` | escape hatch: raw cap in **share** units. Avoid. |
 | `redemption_delay_seconds` | anti-flash-loan guard between deposit and withdraw/transfer; default 1; **immutable after clone** |
 | `dao_fee_package_index` | **immutable.** Index into the factory's fee packages. Read the current packages with `getDaoFeePackage(uint256)` on the FusionFactory and confirm with the human. |
+| `expected_dao_fee_package` | optional. `{management_fee, performance_fee, fee_recipient}` in factory units (10000 = 100%). When set, `01_clone` calls `cloneWithExpectedFees` and the clone reverts with `DaoFeePackageMismatch` if the factory's package at `dao_fee_package_index` differs. Omit or `null` to keep plain `clone`. A factory without the function (FusionFactory v10 and earlier) fails before sending. A business client's own packages are checked before the global ones. |
 | `initial_owner_override` | the appointed **final** OWNER. `null` = the deployer. |
 | `deployer_temporary_owner` | `true`: clone under the deployer so it keeps a temporary OWNER role alongside the appointed owner (useful when an agent will later run hardening steps and renounce). `false`/`null`: clone under the appointed owner only. Make it an explicit decision. |
 

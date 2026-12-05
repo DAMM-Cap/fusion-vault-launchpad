@@ -40,6 +40,8 @@ Symptoms first, then cause and fix.
 |---|---|---|
 | `Config drift detected (state=… current=…)` | the JSON changed after a run wrote state | if nothing real was broadcast: `--force-restart`; if it was: revert the JSON to what deployed, or reconcile the hash deliberately |
 | `01_clone already cloned at … — skipping` on a first live run | stale state from a rehearsal | delete `.deploy-state/<name>.json` or pass `--force-restart` **before** the first live broadcast |
+| `does not expose cloneWithExpectedFees` | `vault.expected_dao_fee_package` is set and the factory is older than v11, or its implementation could not be read | omit the field to use plain `clone`, or point the context at a FusionFactory v11+ |
+| `DaoFeePackageMismatch` | the package at `dao_fee_package_index` does not match `expected_dao_fee_package` (a business client's own list is checked before the global one) | re-read `getBusinessClientFeePackages(deployer)` and update the field, or omit it |
 | Every step "succeeds" instantly, nothing on-chain | same as above | same fix; then verify the vault actually exists at the recorded address |
 | `01b: failed to grant […]` | role admin not yet held by the deployer (RPC propagation) | re-run with `--from-step 2 --broadcast …` |
 | `05_price_feeds` `CRITICAL HAZARD: assets unpriceable via vault oracle` | a valued asset has no source on the vault's own oracle and no fallback | fix the `price_feeds` entry (check the feed is live with `latestRoundData()`), re-run `--only-step 9` |

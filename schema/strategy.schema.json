@@ -123,6 +123,36 @@
           "type": "integer",
           "minimum": 0
         },
+        "expected_dao_fee_package": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "management_fee",
+            "performance_fee",
+            "fee_recipient"
+          ],
+          "description": "When set, 01_clone calls FusionFactory.cloneWithExpectedFees and reverts unless the package at dao_fee_package_index equals these values. Factory units (10000 = 100%). Omit or null to use plain clone. Requires a factory whose implementation exposes selector 0xbd90823e (FusionFactory v11).",
+          "properties": {
+            "management_fee": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "DAO management fee in factory units (10000 = 100%)."
+            },
+            "performance_fee": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "DAO performance fee in factory units (10000 = 100%)."
+            },
+            "fee_recipient": {
+              "type": "string",
+              "pattern": "^0x[a-fA-F0-9]{40}$",
+              "description": "DAO fee recipient. Must not be the zero address."
+            }
+          }
+        },
         "initial_owner_override": {
           "type": [
             "string",
