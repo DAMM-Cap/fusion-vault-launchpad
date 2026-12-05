@@ -24,7 +24,7 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
     if state.has_step(NAME) and not assign_alpha:
         print(f"[{NAME}] already done — skipping")
         return
-    access = AccessManager(session.ctx, instance["access_manager"])
+    access = AccessManager(instance["access_manager"])
     web3 = session.ctx.web3
     am_address = Web3.to_checksum_address(instance["access_manager"])
     default_delay = int(cfg.raw["roles"].get("execution_delay_seconds", 0))
@@ -60,7 +60,7 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
         if not broadcast:
             continue
         try:
-            receipt = access.grant_role(role_id, addr, delay).send()
+            receipt = access.grant_role(role_id, addr, delay).send(session.ctx)
         except SkipRequested:
             # only optional grants can be skipped (the signing page refuses the rest)
             rec.skipped, rec.note = True, "skipped by the operator on the signing page"

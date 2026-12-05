@@ -99,8 +99,8 @@ def _install_capture(session) -> None:
         return
     orig = session.ctx.send
 
-    def capture_send(to, data):
-        receipt = orig(to, data)
+    def capture_send(to, data, *, nonce=None):
+        receipt = orig(to, data, nonce=nonce)
         last = session.recorder.actions[-1] if session.recorder.actions else None
         hexdata = data if isinstance(data, str) else "0x" + bytes(data).hex()
         with open(path, "a") as f:
@@ -133,7 +133,7 @@ def _grant_link_whitelist(session, state) -> None:
         if has:
             rec.skipped, rec.note = True, "already granted"
             continue
-        receipt = AccessManager(session.ctx, am).grant_role(WHITELIST_ROLE_ID, vault, 0).send()
+        receipt = AccessManager(am).grant_role(WHITELIST_ROLE_ID, vault, 0).send(session.ctx)
         rec.executed, rec.tx_hash, rec.gas_used = True, receipt["transactionHash"].hex(), int(receipt["gasUsed"])
         print(f"[link] {vault} may now deposit into the child behind {am}: tx {rec.tx_hash}")
 

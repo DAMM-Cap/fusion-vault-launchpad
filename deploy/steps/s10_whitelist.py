@@ -17,7 +17,7 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
         print(f"[{NAME}] whitelist disabled at launch — skipping")
         state.record(NAME)
         return
-    access = AccessManager(session.ctx, instance["access_manager"])
+    access = AccessManager(instance["access_manager"])
     delay = int(cfg.raw["roles"].get("execution_delay_seconds", 0))
     tx_hashes = []
     for acc in wl.get("initial_accounts", []):
@@ -31,7 +31,7 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
         )
         if not broadcast:
             continue
-        receipt = access.grant_role(int(Roles.WHITELIST_ROLE), addr, delay).send()
+        receipt = access.grant_role(int(Roles.WHITELIST_ROLE), addr, delay).send(session.ctx)
         tx_hash = receipt["transactionHash"].hex()
         tx_hashes.append(tx_hash)
         rec.executed = True

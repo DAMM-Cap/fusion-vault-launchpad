@@ -578,8 +578,8 @@ class BrowserSigner:
         self._ctx = ctx
         signer = self
 
-        def browser_send(to, data):
-            built = ctx.build_transaction(to, data)          # gas estimate + revert check, as with a key
+        def browser_send(to, data, *, nonce=None):
+            built = ctx.build_transaction(to, data, nonce=nonce)          # gas estimate + revert check, as with a key
             label = label_source() if label_source else f"{to}"
             idx = len(recorder.actions) - 1 if recorder is not None and recorder.actions else None
             optional = bool(idx is not None and getattr(recorder.actions[idx], "optional", False))

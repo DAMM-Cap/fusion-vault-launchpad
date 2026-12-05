@@ -107,7 +107,7 @@ class RehearsalEnv:
         self.ctx = session.ctx
         self.w3 = session.ctx.web3
         self.vault_address = Web3.to_checksum_address(instance["plasma_vault"])
-        self.vault = PlasmaVault(self.ctx, self.vault_address)
+        self.vault = PlasmaVault(self.vault_address)
         self.underlying = Web3.to_checksum_address(cfg.raw["vault"]["underlying"])
         self.deposit = deposit
         self.deployer = Web3.to_checksum_address(session.signer)
@@ -119,10 +119,10 @@ class RehearsalEnv:
         return self.deploy_ctx.token(name)
 
     def erc20(self, address: str) -> ERC20:
-        return ERC20(self.ctx, Web3.to_checksum_address(address))
+        return ERC20(Web3.to_checksum_address(address))
 
     def balance_of(self, token: str, account: str | None = None) -> int:
-        return int(self.erc20(token).balance_of(Web3.to_checksum_address(account or self.vault_address)).call())
+        return int(self.erc20(token).balance_of(Web3.to_checksum_address(account or self.vault_address)).call(self.ctx))
 
     def call(self, to: str, signature: str, args_types: list[str], args: list, out_types: list[str]):
         from eth_abi import encode as abi_encode
@@ -179,7 +179,7 @@ def rehearse(cfg, deploy_ctx, session, instance, state_path: Path) -> dict:
     env = RehearsalEnv(cfg, deploy_ctx, session, instance, deposit)
     vault, deployer = env.vault, env.deployer
     usdc = env.erc20(underlying)
-    access = AccessManager(session.ctx, Web3.to_checksum_address(instance["access_manager"]))
+    access = AccessManager(Web3.to_checksum_address(instance["access_manager"]))
     am_address = Web3.to_checksum_address(instance["access_manager"])
     markets = {bf["market"]: deploy_ctx.market_id(bf["market"]) for bf in cfg.raw["balance_fuses"]}
 
@@ -188,7 +188,7 @@ def rehearse(cfg, deploy_ctx, session, instance, state_path: Path) -> dict:
     for role in REHEARSAL_ROLES:
         rid = resolve_role_id(role)
         if not has_role_raw(w3, am_address, rid, deployer):
-            access.grant_role(rid, deployer, 0).send()
+            access.grant_role(rid, deployer, 0).send(session.ctx)
             wait_for_member(w3, am_address, rid, deployer, timeout_s=10, poll_interval_s=0.2)
             granted.append(role)
     _ok(f"deployer {deployer} holds rehearsal roles (granted now: {granted or 'none'})")
@@ -216,12 +216,12 @@ def rehearse(cfg, deploy_ctx, session, instance, state_path: Path) -> dict:
     _ok(f"funded deployer with {deposit / 10**dec:g} underlying from {holder_ref}")
 
     # 3. deposit
-    nav0 = int(vault.total_assets().call())
-    shares0 = int(vault.balance_of(deployer).call())
-    usdc.approve(env.vault_address, deposit).send()
-    vault.deposit(deposit, deployer).send()
-    nav1 = int(vault.total_assets().call())
-    shares1 = int(vault.balance_of(deployer).call())
+    nav0 = int(vault.total_assets().call(session.ctx))
+    shares0 = int(vault.balance_of(deployer).call(session.ctx))
+    usdc.approve(env.vault_address, deposit).send(session.ctx)
+    vault.deposit(deposit, deployer).send(session.ctx)
+    nav1 = int(vault.total_assets().call(session.ctx))
+    shares1 = int(vault.balance_of(deployer).call(session.ctx))
     report["observations"]["deposit"] = {"amount": deposit, "nav_before": nav0, "nav_after": nav1, "shares": shares1 - shares0}
     for p in deposit_problems(deposit, nav0, nav1, shares1 - shares0):
         _fail(p)
@@ -242,11 +242,11 @@ def rehearse(cfg, deploy_ctx, session, instance, state_path: Path) -> dict:
     drift_limit = max_drift_bps(cfg.raw)
     nav_prev = nav1
     for b in batches:
-        vault.execute(b.actions).send()
-        nav_cached = int(vault.total_assets().call())
-        vault.update_markets_balances(list(markets.values())).send()
-        nav_fresh = int(vault.total_assets().call())
-        values = {name: int(vault.total_assets_in_market(mid).call()) for name, mid in markets.items()}
+        vault.execute(b.actions).send(session.ctx)
+        nav_cached = int(vault.total_assets().call(session.ctx))
+        vault.update_markets_balances(list(markets.values())).send(session.ctx)
+        nav_fresh = int(vault.total_assets().call(session.ctx))
+        values = {name: int(vault.total_assets_in_market(mid).call(session.ctx)) for name, mid in markets.items()}
         idle = env.balance_of(underlying)
         report["observations"][f"execute:{b.label}"] = {"nav_before": nav_prev, "nav_cached": nav_cached, "nav_fresh": nav_fresh,
                                                          "idle_underlying": idle, "markets": values, "exercises": b.exercises}
@@ -263,11 +263,11 @@ def rehearse(cfg, deploy_ctx, session, instance, state_path: Path) -> dict:
     if mod is not None:
         unwind = list(mod.build_batches(env, "unwind"))
         for b in unwind:
-            vault.execute(b.actions).send()
-            vault.update_markets_balances(list(markets.values())).send()
-            nav_fresh = int(vault.total_assets().call())
-            probs = execute_problems(b.label, nav_prev, int(vault.total_assets().call()), nav_fresh,
-                                     {n: int(vault.total_assets_in_market(m).call()) for n, m in markets.items()}, drift_limit)
+            vault.execute(b.actions).send(session.ctx)
+            vault.update_markets_balances(list(markets.values())).send(session.ctx)
+            nav_fresh = int(vault.total_assets().call(session.ctx))
+            probs = execute_problems(b.label, nav_prev, int(vault.total_assets().call(session.ctx)), nav_fresh,
+                                     {n: int(vault.total_assets_in_market(m).call(session.ctx)) for n, m in markets.items()}, drift_limit)
             for p in probs:
                 _fail(p)
             if not probs:
@@ -276,28 +276,28 @@ def rehearse(cfg, deploy_ctx, session, instance, state_path: Path) -> dict:
 
     # 6. withdraw through the configured path
     mode = withdrawal_mode(cfg.raw)
-    nav_before_w = int(vault.total_assets().call())
+    nav_before_w = int(vault.total_assets().call(session.ctx))
     bal_before = env.balance_of(underlying, deployer)
     if mode == "instant":
-        want = min(deposit // 2, int(vault.max_withdraw(deployer).call()))
+        want = min(deposit // 2, int(vault.max_withdraw(deployer).call(session.ctx)))
         if want <= 0:
             _fail("nothing is instantly withdrawable: no idle underlying and no instant-withdrawal fuse can free any")
         else:
-            vault.withdraw(want, deployer, deployer).send()
+            vault.withdraw(want, deployer, deployer).send(session.ctx)
     else:
         # Scheduled path, as the SDK walks it (tests/test_simulate_release_funds.py, shares variant):
         # requestShares -> time passes -> ALPHA releaseFunds(timestamp, shares) -> redeemFromRequest.
-        wm = WithdrawManager(session.ctx, Web3.to_checksum_address(instance["withdraw_manager"]))
-        shares = int(vault.balance_of(deployer).call()) // 2
-        wm.request_shares(shares).send()
+        wm = WithdrawManager(Web3.to_checksum_address(instance["withdraw_manager"]))
+        shares = int(vault.balance_of(deployer).call(session.ctx)) // 2
+        wm.request_shares(shares).send(session.ctx)
         _advance_time(w3, 3600)
-        wm.release_funds(timestamp=env.block_timestamp() - 1, shares=shares).send()
+        wm.release_funds(timestamp=env.block_timestamp() - 1, shares=shares).send(session.ctx)
         _advance_time(w3, 60)
-        want = int(vault.convert_to_assets(shares).call())
-        vault.redeem_from_request(shares, deployer, deployer).send()
+        want = int(vault.convert_to_assets(shares).call(session.ctx))
+        vault.redeem_from_request(shares, deployer, deployer).send(session.ctx)
     if want > 0:
         paid = env.balance_of(underlying, deployer) - bal_before
-        nav_after_w = int(vault.total_assets().call())
+        nav_after_w = int(vault.total_assets().call(session.ctx))
         report["observations"]["withdrawal"] = {"mode": mode, "requested": want, "paid": paid, "nav_before": nav_before_w, "nav_after": nav_after_w}
         probs = withdrawal_problems(want, paid, nav_before_w, nav_after_w)
         for p in probs:

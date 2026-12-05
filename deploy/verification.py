@@ -27,9 +27,9 @@ def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None) -
     report: dict = {"ok": [], "warn": [], "fail": []}
 
     vault_addr = instance["plasma_vault"]
-    vault = PlasmaVault(session.ctx, vault_addr)
-    access = AccessManager(session.ctx, instance["access_manager"])
-    wm = WithdrawManager(session.ctx, instance["withdraw_manager"])
+    vault = PlasmaVault(vault_addr)
+    access = AccessManager(instance["access_manager"])
+    wm = WithdrawManager(instance["withdraw_manager"])
 
     def _ok(msg): report["ok"].append(msg); print(f"  ✅ {msg}")
     def _warn(msg): report["warn"].append(msg); print(f"  ⚠️  {msg}")
@@ -51,7 +51,7 @@ def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None) -
 
     # 1. underlying asset
     try:
-        underlying = vault.underlying_asset_address().call()
+        underlying = vault.underlying_asset_address().call(session.ctx)
         if underlying.lower() == cfg.raw["vault"]["underlying"].lower():
             _ok(f"underlying asset matches: {underlying}")
         else:
@@ -64,7 +64,7 @@ def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None) -
     # A declared fuse missing on-chain is a ❌; a fuse that is neither declared nor
     # standard is a ⚠️ (genuinely unexpected — surface it loudly).
     try:
-        on_chain = {a.lower() for a in vault.get_fuses().call()}
+        on_chain = {a.lower() for a in vault.get_fuses().call(session.ctx)}
         declared = {deploy_ctx.fuse(f["name"]).lower() for f in cfg.raw["fuses"]}
         standard = {a.lower() for a in deploy_ctx.standard_fuses()}
         missing, unexpected, injected = classify_fuses(on_chain, declared, standard)
@@ -82,7 +82,7 @@ def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None) -
     # 2b. FuseWhitelist — every fuse the vault carries must be listed + active on the
     # chain's registry (deprecated standard fuse = the s02b upgrade step is pending).
     try:
-        chain_fuses = [a for a in vault.get_fuses().call()]
+        chain_fuses = [a for a in vault.get_fuses().call(session.ctx)]
         standard = {a.lower() for a in deploy_ctx.standard_fuses()}
         statuses = read_fuse_statuses(session.ctx.web3, deploy_ctx.fuse_whitelist,
                                       [(f"fuse[{i}]", a) for i, a in enumerate(chain_fuses)])
@@ -103,7 +103,7 @@ def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None) -
 
     # 3. withdraw window
     try:
-        win = int(wm.get_withdraw_window().call())
+        win = int(wm.get_withdraw_window().call(session.ctx))
         cfg_win = int(cfg.raw["withdraw_manager"]["window_seconds"])
         if cfg_win == 0:
             # Instant-only vault: window is intentionally not configured (left at
@@ -124,7 +124,7 @@ def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None) -
         try:
             role_id = resolve_role_id(grant["role"])
             addr = Web3.to_checksum_address(grant["account"])
-            status = access.has_role(role_id, addr).call()
+            status = access.has_role(role_id, addr).call(session.ctx)
             if status.is_member:
                 granted += 1
             elif grant_is_deferred(grant):
@@ -150,7 +150,7 @@ def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None) -
     try:
         vault_oracle = Web3.to_checksum_address(
             instance.get("price_manager")
-            or vault.get_price_oracle_middleware_address().call()
+            or vault.get_price_oracle_middleware_address().call(session.ctx)
         )
     except Exception:
         vault_oracle = deploy_ctx.price_oracle_middleware
@@ -180,7 +180,7 @@ def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None) -
         expected = derive_dependency_graph(cfg, deploy_ctx)
         dep_missing = []
         for mid, want in expected.items():
-            on_chain = set(vault.get_dependency_balance_graph(mid).call())
+            on_chain = set(vault.get_dependency_balance_graph(mid).call(session.ctx))
             if not want.issubset(on_chain):
                 dep_missing.append(f"market {mid}->{sorted(want - on_chain)}")
         if not dep_missing:
@@ -203,7 +203,7 @@ def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None) -
     for entry in cfg.raw["substrates"]:
         market_id = deploy_ctx.market_id(entry["market"])
         try:
-            on_chain = set(vault.get_market_substrates(market_id).call())
+            on_chain = set(vault.get_market_substrates(market_id).call(session.ctx))
             expected = set(encode_substrates(entry["encoding"], entry["values"]))
             # Canonical-layout check: a word the DEPLOYED fuse would ignore is a hard
             # failure even if it matches the JSON (the JSON can be wrong too).
@@ -249,7 +249,7 @@ def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None) -
     # (underlying decimals + offset); reading it back in human underlying terms
     # catches the off-by-10^offset trap (a vault once shipped a 0.1 cbBTC cap instead of 10).
     try:
-        cap = int(vault.get_total_supply_cap().call())
+        cap = int(vault.get_total_supply_cap().call(session.ctx))
         dec_raw = session.ctx.call(
             Web3.to_checksum_address(vault_addr),
             function_signature_to_4byte_selector("decimals()"),

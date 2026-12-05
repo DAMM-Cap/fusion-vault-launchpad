@@ -69,8 +69,8 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
         cap = int(raw_cap)
         print(f"[{NAME}] cap = {cap} (raw SHARE units; vault share decimals={share_dec})")
 
-    pv = PlasmaVault(session.ctx, instance["plasma_vault"])
-    receipt = pv.set_total_supply_cap(cap).send()
+    pv = PlasmaVault(instance["plasma_vault"])
+    receipt = pv.set_total_supply_cap(cap).send(session.ctx)
     tx_hash = receipt["transactionHash"].hex()
     print(f"[{NAME}] setTotalSupplyCap tx={tx_hash}")
     rec.executed = True

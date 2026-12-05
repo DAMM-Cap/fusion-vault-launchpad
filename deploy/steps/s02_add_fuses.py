@@ -24,7 +24,7 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
     else:
         print(f"[{NAME}] FuseWhitelist gate @ {deploy_ctx.fuse_whitelist}")
         assert_whitelisted(cfg.raw, deploy_ctx, session.ctx.web3)
-    vault = PlasmaVault(session.ctx, instance["plasma_vault"])
+    vault = PlasmaVault(instance["plasma_vault"])
     addrs = [deploy_ctx.fuse(f["name"]) for f in cfg.raw["fuses"]]
     print(f"[{NAME}] adding {len(addrs)} fuses:")
     for f, a in zip(cfg.raw["fuses"], addrs):
@@ -37,7 +37,7 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
     )
     if not broadcast:
         return
-    receipt = vault.add_fuses(addrs).send()
+    receipt = vault.add_fuses(addrs).send(session.ctx)
     tx_hash = receipt["transactionHash"].hex()
     print(f"[{NAME}] tx {tx_hash} gas_used={receipt['gasUsed']}")
     rec.executed = True

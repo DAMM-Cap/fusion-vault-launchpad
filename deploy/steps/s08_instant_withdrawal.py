@@ -29,7 +29,7 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
     problems = queue_param_problems(cfg.raw["instant_withdrawal"]["order"])
     if problems:
         raise ValueError(f"instant-withdrawal queue entries too short for their fuse family: {problems}")
-    vault = PlasmaVault(session.ctx, instance["plasma_vault"])
+    vault = PlasmaVault(instance["plasma_vault"])
     items = []
     for entry in cfg.raw["instant_withdrawal"]["order"]:
         fuse_addr = deploy_ctx.fuse(entry["fuse"])
@@ -46,7 +46,7 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
     )
     if not broadcast:
         return
-    receipt = vault.configure_instant_withdrawal_fuses(items).send()
+    receipt = vault.configure_instant_withdrawal_fuses(items).send(session.ctx)
     tx_hash = receipt["transactionHash"].hex()
     print(f"[{NAME}] tx {tx_hash} gas={receipt['gasUsed']}")
     rec.executed = True

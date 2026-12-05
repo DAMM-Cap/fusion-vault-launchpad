@@ -32,7 +32,7 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
         print(f"[{NAME}] already done — skipping")
         return
     vault_addr = instance["plasma_vault"]
-    vault = PlasmaVault(session.ctx, vault_addr)
+    vault = PlasmaVault(vault_addr)
     tx_hashes = []
 
     for bf in cfg.raw["balance_fuses"]:
@@ -50,7 +50,7 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
             continue
         print(f"[{NAME}] add_balance_fuse market={bf['market']} ({market_id}) -> {bf['fuse']} {fuse_addr}")
         if broadcast:
-            receipt = vault.add_balance_fuse(market_id, fuse_addr).send()
+            receipt = vault.add_balance_fuse(market_id, fuse_addr).send(session.ctx)
             tx_hash = receipt["transactionHash"].hex()
             tx_hashes.append(tx_hash)
             rec.executed = True

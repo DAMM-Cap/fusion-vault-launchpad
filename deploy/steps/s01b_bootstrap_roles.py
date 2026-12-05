@@ -29,7 +29,7 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
     if state.has_step(NAME):
         print(f"[{NAME}] already done — skipping")
         return
-    access = AccessManager(session.ctx, instance["access_manager"])
+    access = AccessManager(instance["access_manager"])
     web3 = session.ctx.web3
     am_address = Web3.to_checksum_address(instance["access_manager"])
     deployer = Web3.to_checksum_address(session.signer)
@@ -64,7 +64,7 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
             granted += 1
             continue
         try:
-            receipt = access.grant_role(role_id, deployer, 0).send()
+            receipt = access.grant_role(role_id, deployer, 0).send(session.ctx)
             tx_hash = receipt["transactionHash"].hex()
             tx_hashes.append(tx_hash)
             rec.executed = True
