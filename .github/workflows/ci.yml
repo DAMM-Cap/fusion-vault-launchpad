@@ -1,9 +1,17 @@
 name: ci
 
+# DAMM fork only. Not offered upstream; keep this commit on top when rebasing
+# onto IPOR-Labs. CI runs on main once a day and on manual dispatch, not on
+# push or pull_request. PRs are verified locally; see CONTRIBUTING.md.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  schedule:
+    # 06:15 UTC. Offset from :00 because GitHub delays the top-of-hour cron
+    # stampede. A schedule event runs this file from the default branch and
+    # checks out that event's SHA. A dispatch checks out the dispatched ref's
+    # SHA. Do not set checkout `ref` to a branch name: that fetches the tip at
+    # job start and can drift from the run's head SHA, including between jobs.
+    - cron: "15 6 * * *"
+  workflow_dispatch:
 
 # Least privilege for GITHUB_TOKEN: CI only reads the checkout.
 permissions:
