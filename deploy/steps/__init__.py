@@ -23,6 +23,7 @@ _STEP_MODULES = [
     "s10_whitelist",
     "s11_roles",
     "s12_transferability",
+    "s13_mode_a_handoff",
 ]
 
 

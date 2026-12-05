@@ -276,8 +276,9 @@
     "08_instant_withdrawal":["Instant withdrawal","Sets the order in which markets are unwound when a user withdraws instantly."],
     "09_pre_hooks":["Pre-hooks","Installs checks that run before selected vault functions."],
     "10_whitelist":["Whitelist","Restricts deposits to approved accounts and adds the initial ones."],
-    "11_roles":["Final roles","Grants the roles to their appointed holders. Owner, Atomist and Fuse manager are required; every other role is optional and can be skipped here and granted later. Alpha roles (alpha, balance and rewards updaters) are not asked for now: grant them with --assign-alpha once the alpha is ready."],
+    "11_roles":["Final roles","Grants the roles to their appointed holders. Owner, Atomist and Fuse manager are required; every other role is optional and can be skipped here and granted later. Alpha roles (alpha, balance and rewards updaters) are not asked for now: in Mode B, grant them with --assign-alpha once the alpha is ready. In Mode A this step signs nothing, and --assign-alpha is refused: the handoff grants these roles (they must already be in roles.grants) and renounces the deployer, including Atomist, in one transaction. A late alpha is granted by the new Atomist holder."],
     "12_transferability":["Transferability","Lets shares move between accounts. One-way: it cannot be switched off."],
+    "13_mode_a_handoff":["Mode A handoff","One transaction: sets the minimum execution delay of each configured role, grants the final holders, then renounces every role the deployer holds, Owner last. Refuses to sign unless the appointed owner is granted Owner, if any grant names the deployer, or if Guardian has a non-zero floor or delay."],
     "connect":["Connect the vaults","The child vault accepts deposits only from whitelisted accounts. This grants the parent vault WHITELIST_ROLE on the child's access manager, so the parent's alpha can allocate into it."],
   };
   const STATUS_TEXT = {signed:"Signed",sent:"Sent",confirming:"Confirming",waiting:"Waiting for you",rejected:"Not signed",skipped:"Skipped",preparing:"Preparing",
