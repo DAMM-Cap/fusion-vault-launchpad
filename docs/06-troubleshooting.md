@@ -44,6 +44,8 @@ Symptoms first, then cause and fix.
 | `DaoFeePackageMismatch` | the package at `dao_fee_package_index` does not match `expected_dao_fee_package` (a business client's own list is checked before the global one) | re-read `getBusinessClientFeePackages(deployer)` and update the field, or omit it |
 | Every step "succeeds" instantly, nothing on-chain | same as above | same fix; then verify the vault actually exists at the recorded address |
 | `01b: failed to grant […]` | role admin not yet held by the deployer (RPC propagation) | re-run with `--from-step 2 --broadcast …` |
+| `execution.gas_multiplier must be > 0` | the strategy set a zero, negative, or non-numeric multiplier | set a positive `execution.gas_multiplier`, or omit the key to use the signer's 1.25 default; nothing was signed |
+| `chain N allows … signed bytes per transaction; one call (…) would be …` or `… gas per transaction … cannot be batched` | one recorded call alone is above the chain's per-transaction cap, or above `cap / gas_multiplier` (`deploy/tx_limits.py`, see 04-deploy §5b) | split that action in the strategy (fewer substrates or entries per call), or lower `gas_multiplier`; nothing was signed |
 | `05_price_feeds` `CRITICAL HAZARD: assets unpriceable via vault oracle` | a valued asset has no source on the vault's own oracle and no fallback | fix the `price_feeds` entry (check the feed is live with `latestRoundData()`), re-run `--only-step 9` |
 | `WithdrawWindowLengthCannotBeZero` | attempted to set window 0 | leave `window_seconds: 0`; the deployer skips the call for instant-only |
 | Verification: `MISSING dependency-graph edges` | graph written incompletely | re-run `--only-step 8` |
