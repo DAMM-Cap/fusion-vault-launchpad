@@ -18,6 +18,7 @@ from deploy.handoff import (
     encode_set_floors,
     grant_delay,
     handoff_problems,
+    refuse_known_signer,
     predicted_held_roles,
     renounce_order,
 )
@@ -146,6 +147,36 @@ def test_grant_naming_the_deployer_is_refused_before_a_plan_exists():
     assert any("GUARDIAN_ROLE" in p and "names the deployer" in p for p in problems)
     with pytest.raises(HandoffRefused, match="names the deployer"):
         _plan(raw)
+
+
+def test_whitelist_grant_to_the_deployer_is_not_a_handoff_problem():
+    """Step 10 grants WHITELIST_ROLE and the handoff renounces it, so a grant
+    naming the deployer does not survive. Refusing it rejects every example
+    strategy, whose whitelist entry is the anvil deployer.
+    """
+    raw = _raw()
+    raw["roles"]["grants"].append(
+        {"role": "WHITELIST_ROLE", "account": DEPLOYER.lower(), "execution_delay_seconds": 0}
+    )
+    assert handoff_problems(raw, DEPLOYER) == []
+    assert refuse_known_signer(raw, DEPLOYER) is None
+    _plan(raw)
+
+
+def test_refuse_known_signer_skips_a_keyless_dry_run():
+    raw = _raw()
+    raw["roles"]["grants"].append({"role": "GUARDIAN_ROLE", "account": DEPLOYER, "execution_delay_seconds": 0})
+    assert refuse_known_signer(raw, None) is None
+    assert refuse_known_signer(raw, "0x" + "00" * 20) is None
+
+
+def test_refuse_known_signer_reports_a_deployer_named_grant():
+    raw = _raw()
+    raw["roles"]["grants"].append({"role": "GUARDIAN_ROLE", "account": DEPLOYER.lower(), "execution_delay_seconds": 0})
+    message = refuse_known_signer(raw, DEPLOYER)
+    assert message is not None
+    assert "before any transaction" in message
+    assert "GUARDIAN_ROLE" in message and "names the deployer" in message
 
 
 def test_nonzero_guardian_floor_is_refused():

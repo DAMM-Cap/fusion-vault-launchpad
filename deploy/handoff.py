@@ -149,10 +149,11 @@ def handoff_problems(raw: Mapping[str, Any], deployer: str | None = None) -> lis
     """Why this strategy must not hand off. Empty means the plan can be built.
 
     ``deployer`` is omitted at load time (the signer is not known yet). The
-    step passes it, so a handoff that would renounce the only owner, or that
-    would grant a role to the deployer, is refused before a transaction.
-    A non-zero GUARDIAN floor or grant delay is refused even at load: it
-    bricks the emergency pause.
+    step and the pre-step check pass it, so a handoff that would renounce the
+    only owner, or that would grant a role this step sends to the deployer, is
+    refused before a transaction. ``WHITELIST_ROLE`` is not one of those
+    grants: step 10 grants it and this step renounces it. A non-zero GUARDIAN
+    floor or grant delay is refused even at load: it bricks the emergency pause.
     """
     problems: list[str] = []
     if not mode_a(raw):
@@ -214,14 +215,19 @@ def handoff_problems(raw: Mapping[str, Any], deployer: str | None = None) -> lis
 
     for grant in _grants(raw):
         role = grant.get("role")
-        if deployer is not None and _same_account(grant.get("account"), deployer):
-            problems.append(
-                f"grant of {role} names the deployer {_checksum(deployer)}; the held-roles "
-                "snapshot is taken before the multicall, so this grant would survive the "
-                "renounce. Name the appointed holder, not the deployer."
-            )
+        # Step 10 grants WHITELIST_ROLE and this step renounces it. A grant of
+        # it to the deployer does not survive, and the signer is not known when
+        # the strategy is loaded, so refusing it here rejects every example.
         if role in SKIP_GRANT_ROLES:
             continue
+        if deployer is not None and _same_account(grant.get("account"), deployer):
+            problems.append(
+                f"grant of {role} names the deployer {_checksum(deployer)}; the handoff "
+                "grants it and then renounces the deployer, and the held-roles snapshot "
+                "is taken before the multicall, so this grant would survive. Name the "
+                "appointed holder, not the deployer."
+            )
+
         try:
             delay = grant_delay(grant, default_delay)
         except (TypeError, ValueError):
@@ -244,6 +250,25 @@ def handoff_problems(raw: Mapping[str, Any], deployer: str | None = None) -> lis
                 "TooShortExecutionDelayForRole and the whole handoff would roll back"
             )
     return problems
+
+def refuse_known_signer(raw: Mapping[str, Any], signer: str | None) -> str | None:
+    """Signer-dependent Mode A refusals, once the session knows who will sign.
+
+    Returns the message to exit with, or None when the pipeline may send. A
+    keyless dry-run has no signer (None, or the zero address the session uses
+    as a placeholder); the check skips rather than guessing who the deployer is.
+    Load-time rules already ran. Call this before the first step, including
+    before a batch simulation sends the clone.
+    """
+    if signer is None:
+        return None
+    text = str(signer)
+    if not text.startswith("0x") or int(text, 16) == 0:
+        return None
+    problems = handoff_problems(raw, _checksum(text))
+    if not problems:
+        return None
+    return "Mode A handoff refused before any transaction:\n  - " + "\n  - ".join(problems)
 
 
 def _same_account(account: object, expected: str) -> bool:

@@ -25,7 +25,7 @@ Steps run in this order. The **index** is what `--from-step` and `--only-step` t
 | 14 | `10_whitelist` | grants `WHITELIST_ROLE` to `whitelist.initial_accounts` | ATOMIST |
 | 15 | `11_roles` | Mode B: grants every `roles.grants[]` account. Mode A: sends nothing; the handoff owns those grants | role admins |
 | 16 | `12_transferability` | `enableTransferShares()` if enabled at launch: irreversible | ATOMIST |
-| 17 | `13_mode_a_handoff` | Mode A only. One AccessManager `multicall`: floors, then final grants with their delays, then the deployer renounces every role it holds, `OWNER_ROLE` last. Refuses, before any transaction, unless the appointed owner has an `OWNER_ROLE` grant, if any grant names the deployer, or if `GUARDIAN_ROLE` has a non-zero floor or grant delay. A rerun after success sends nothing. | OWNER (the deployer, until this step) |
+| 17 | `13_mode_a_handoff` | Mode A only. One AccessManager `multicall`: floors, then final grants with their delays, then the deployer renounces every role it holds, `OWNER_ROLE` last. Refuses, before any transaction, unless the appointed owner has an `OWNER_ROLE` grant, if any grant the handoff sends names the deployer (`WHITELIST_ROLE` is granted in step 10 and renounced here, so it may name the deployer), or if `GUARDIAN_ROLE` has a non-zero floor or grant delay. A rerun after success sends nothing. | OWNER (the deployer, until this step) |
 
 After the last step a broadcast runs the verification report (§6) and prints the deployed addresses. With `--rehearse` on a local fork it then runs the rehearsal stage (§4b): the vault is used, not only read.
 
