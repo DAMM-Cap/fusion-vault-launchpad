@@ -245,7 +245,9 @@ Keep campaign files next to the strategies they reference (outside this reposito
 | Check | Fail means |
 |---|---|
 | underlying matches | wrong vault |
-| fuses: declared ⊆ on-chain; standard factory fuses recognised; anything else warned | a declared fuse missing, or an unexpected fuse present |
+| fuses: declared ⊆ on-chain; standard factory fuses recognised; anything else warned | a declared fuse missing. An unexpected fuse warns here; the `check_fuses` row below fails it |
+| **`check_fuses`**: every on-chain fuse (action and balance) active on the chain's FuseWhitelist, and the declared set matches `getFuses()` | a declared fuse missing, an extra fuse (not declared, not a standard factory fuse), or a fuse that is not active on the whitelist. A deprecated standard factory fuse warns instead, and so does the factory's request-fee balance fuse once IPOR drops it from the whitelist: that is the pending `02b` upgrade |
+| **deployer holds no role**: every holder and execution delay, replayed from `RoleGranted` / `RoleRevoked` since the clone block | the deployer still holds a role the strategy does not grant them, or any other holder is not a strategy grant, a vault contract, or the IPOR DAO in its DAO role. A trial posture that grants the deployer its roles still passes; whitelist depositors are noted, not failed |
 | withdraw window | mismatch (instant-only = expected factory default) |
 | every `roles.grants` present | a grant failed or RPC lag |
 | **every `price_feeds` asset returns a price from the vault's own oracle** | **the vault is broken** (deposits, withdrawals and accounting revert) |
@@ -255,7 +257,7 @@ Keep campaign files next to the strategies they reference (outside this reposito
 | substrate sets: expected ⊆ on-chain, every word canonical for typed encodings | the fuse ignores the word; the venue is dead |
 | total supply cap in underlying terms | cap off by the decimals offset |
 
-The three bold rows are the **critical hazards**. They are read from the vault's own contracts, never from the shared middleware or the JSON. The rehearsal stage (§4b) adds the behavioural checks: deposit credited, every fuse executed, no double accounting, withdrawal paid.
+The price, dependency-graph and callback rows, plus `check_fuses` and the deployer row, are the **critical hazards**. The price, dependency-graph and callback rows are read from the vault's own contracts, never from the shared middleware or the JSON. `check_fuses` calls the SDK against the chain's FuseWhitelist and fails closed when that read fails. The deployer row is the handoff gate: it passes once the grants name the accounts that should hold the roles and the deployer has renounced anything the strategy does not name them for. The rehearsal stage (§4b) adds the behavioural checks: deposit credited, every fuse executed, no double accounting, withdrawal paid.
 
 ## 7. Recovery and re-runs
 

@@ -65,6 +65,10 @@ Symptoms first, then cause and fix.
 | `Refusing to broadcast to a live chain: signoff.… is not true` | a sign-off acknowledgement is missing | collect it from the human in their own words (`docs/05-human-in-the-loop.md` §4) and set the flag |
 | `plan_diff` reports `run_only` | the broadcast did something the plan did not declare | stop; compare artifacts; usually a config change between dry-run and broadcast |
 | `nonce too low` / stalled confirmations on a live chain | public RPC | private RPC; run detached; resume **without** `--force-restart` |
+| `check_fuses: extra fuse …` or `check_fuses: … is not in the Fuse Whitelist` | a fuse was added that the strategy does not declare, or it is not an active whitelist entry | remove it, or declare a whitelisted fuse and add that address. A deprecated standard factory fuse is a warning, not this failure: run `02b` |
+| `check_fuses: missing declared fuse` | the strategy names a fuse `getFuses()` does not return | re-run the fuse step, or drop the name from the strategy |
+| `deployer … still holds` | the grants name other accounts and the deployer has not renounced that role | grant the role to the account the strategy names, then renounce it. A strategy that still grants the role to the deployer does not trip this row |
+| `unexpected role holder` | an account outside the strategy, the vault's own contracts and the IPOR DAO role holds a role | revoke it. A `WHITELIST` depositor is a note, not a failure |
 
 ## Data
 

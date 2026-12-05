@@ -49,6 +49,24 @@ def test_no_standard_configured_behaves_like_before():
     assert not injected
 
 
+def test_fuse_set_row_fails_missing_and_extra_not_standard():
+    from deploy.fuses import fuse_set_row_problems
+    fails = fuse_set_row_problems(
+        on_chain={DECLARED, STANDARD, ROGUE}, declared={DECLARED, "0x" + "44" * 20}, standard={STANDARD}
+    )
+    assert fails == [
+        f"check_fuses: missing declared fuse {'0x' + '44' * 20}",
+        f"check_fuses: extra fuse {ROGUE} is on the vault but neither declared nor a standard factory fuse",
+    ]
+
+
+def test_fuse_set_row_passes_declared_plus_standard():
+    from deploy.fuses import fuse_set_row_problems
+    assert fuse_set_row_problems(
+        on_chain={DECLARED.upper(), STANDARD}, declared={DECLARED}, standard={STANDARD.lower()}
+    ) == []
+
+
 # --- standard-fuse upgrade plan (BurnRequestFeeFuse V1 -> V2 lesson, 2026-09-01) ---
 from deploy.fuses import plan_standard_fuse_upgrade
 

@@ -1,6 +1,7 @@
 """Post-deploy sanity checks: read chain state, compare against config."""
 from __future__ import annotations
 
+import re
 from decimal import Decimal
 
 from eth_abi import decode as abi_decode
@@ -14,8 +15,7 @@ from ipor_fusion.core.withdraw_manager import WithdrawManager
 from deploy.encoders.feeds import build_get_source_of_asset_price, build_get_asset_price
 from deploy.callbacks import handler_from_slot_word, storage_slot_for
 from deploy.encoders.substrates import encode_substrates, canonical_check
-from deploy.fuses import queue_param_problems
-from deploy.fuses import classify_fuses
+from deploy.fuses import classify_fuses, fuse_set_row_problems, queue_param_problems
 from deploy.whitelist import read_fuse_statuses, whitelist_problems
 from deploy.graph import derive_dependency_graph
 from deploy.role_plan import grant_is_deferred
@@ -100,6 +100,15 @@ def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None) -
             _ok(f"all {len(statuses)} on-chain fuses listed on FuseWhitelist ({sum(s.state == 1 for s in statuses)} active)")
     except Exception as e:
         _fail(f"FuseWhitelist check failed: {e}")
+
+    # 2c. SDK check_fuses — the vault's fuses against IPOR's Fuse Whitelist, and the
+    # declared set. A missing declared fuse, an extra fuse, and a fuse that is not
+    # active on the whitelist each fail with a message that names the fuse. A
+    # deprecated *standard* fuse is the pending 02b upgrade, same as row 2b.
+    try:
+        _check_fuses_row(cfg, deploy_ctx, session, vault, _ok, _warn, _fail)
+    except Exception as e:
+        _fail(f"check_fuses failed: {e}")
 
     # 3. withdraw window
     try:
@@ -271,29 +280,54 @@ def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None) -
     except Exception as e:
         _warn(f"total supply cap read failed: {e}")
 
-    # 8. permission audit — nobody holds a role the spec does not grant (no leftover executor,
-    # Safe, factory or stray address). Rebuilt from the AccessManager's RoleGranted/RoleRevoked events.
+    # 8. deployer holds no role — every holder and execution delay, rebuilt from
+    # RoleGranted/RoleRevoked since the clone block. The deployer may hold a role
+    # only when the strategy grants it; after a handoff the grants name other
+    # accounts, so a role the deployer still holds fails. A holder the strategy
+    # does not name fails too.
     try:
-        from deploy.chain_guards import permission_problems, role_holders
+        from deploy.chain_guards import format_role_table, role_row_problems, role_table
         events = _role_events(session.ctx.web3, instance["access_manager"], vault_addr, since_block)
-        held = role_holders(events)
-        spec_accounts = {g.get("account") or g.get("address") for g in cfg.raw.get("roles", {}).get("grants", [])} | {str(session.signer)}
-        system = {v for k, v in instance.items() if k != "initial_owner" and v}
-        fails, notes = permission_problems(held, {a for a in spec_accounts if a}, system)
-        for f in fails:
-            _fail(f"leftover permission: {f}")
-        if not fails:
-            _ok(f"permission audit: {len(held)} role grants, every holder is in the spec or a vault contract"
-                + (f"; depositors: {', '.join(notes)}" if notes else ""))
+        holdings = role_table(events)
+        granted: set[tuple[int, str]] = set()
+        for grant in cfg.raw.get("roles", {}).get("grants", []):
+            account = grant.get("account") or grant.get("address")
+            if not account:
+                continue
+            granted.add((resolve_role_id(grant["role"]), account.lower()))
+        system = {str(v) for k, v in instance.items() if k != "initial_owner" and v}
+        fails, notes = role_row_problems(
+            holdings, deployer=str(session.signer), granted=granted, system_contracts=system,
+        )
+        detail = f"role holders since clone block ({len(holdings)}): {format_role_table(holdings)}"
+        deployer = Web3.to_checksum_address(session.signer)
+        if fails:
+            for problem in fails:
+                _fail(_checksum_addresses(f"{problem}; {detail}"))
+            for note in notes:
+                _warn(f"role note: {_checksum_addresses(note)}")
+        else:
+            holds = any(h.account == deployer.lower() for h in holdings)
+            posture = (
+                f"deployer {deployer} holds only roles the strategy grants"
+                if holds else f"deployer {deployer} holds no role"
+            )
+            depositor = f"; depositors: {', '.join(notes)}" if notes else ""
+            _ok(_checksum_addresses(f"{posture}; {detail}{depositor}"))
     except Exception as e:
-        _warn(f"permission audit could not read the role events: {e}")
+        _fail(f"role holder audit could not read RoleGranted/RoleRevoked since the clone block: {e}")
 
     print(f"\nverification: {len(report['ok'])} ok, {len(report['warn'])} warn, {len(report['fail'])} fail")
     return report
 
 
-def _role_events(w3, access_manager: str, vault: str, since_block: int | None = None) -> list[tuple[str, int, str]]:
-    """RoleGranted / RoleRevoked on the vault's AccessManager since the vault was created, in order."""
+def _role_events(w3, access_manager: str, vault: str, since_block: int | None = None) -> list[tuple]:
+    """RoleGranted / RoleRevoked since the vault was created, in order.
+
+    Each grant is ``("granted", role, account, execution_delay)``. Each revoke is
+    ``("revoked", role, account, None)``. The delay is the uint32 in the RoleGranted
+    data, the value the grant set, not a separate hasRole read.
+    """
     am = Web3.to_checksum_address(access_manager)
     granted = Web3.keccak(text="RoleGranted(uint64,address,uint32,uint48,bool)").hex()
     revoked = Web3.keccak(text="RoleRevoked(uint64,address)").hex()
@@ -322,5 +356,104 @@ def _role_events(w3, access_manager: str, vault: str, since_block: int | None = 
         t0 = "0x" + bytes(l["topics"][0]).hex().removeprefix("0x")
         role = int.from_bytes(bytes(l["topics"][1]), "big")
         account = "0x" + bytes(l["topics"][2])[-20:].hex()
-        out.append(("granted" if t0 == granted else "revoked", role, account))
+        if t0 == granted:
+            delay, _since, _new_member = abi_decode(["uint32", "uint48", "bool"], bytes(l["data"]))
+            out.append(("granted", role, account, int(delay)))
+        else:
+            out.append(("revoked", role, account, None))
     return out
+
+
+_ADDR_RE = re.compile(r"0x[0-9a-fA-F]{40}")
+
+
+def _checksum_addresses(text: str) -> str:
+    """EIP-55 every address in a row message. Comparison stays case-insensitive."""
+    return _ADDR_RE.sub(lambda m: Web3.to_checksum_address(m.group(0)), text)
+
+
+def _fuse_market_id(w3, fuse: str) -> int:
+    """``MARKET_ID()`` on a fuse, or 0 when the address is not a fuse.
+
+    check_fuses needs a market id to name a replacement. A planted non-fuse
+    still has to be reported; market 0 only weakens the replacement hint.
+    """
+    selector = function_signature_to_4byte_selector("MARKET_ID()")
+    try:
+        raw = w3.eth.call({"to": Web3.to_checksum_address(fuse), "data": selector})
+    except Exception:
+        return 0
+    data = bytes(raw)
+    if len(data) < 32:
+        return 0
+    return int.from_bytes(data[:32], "big")
+
+
+def _check_fuses_row(cfg, deploy_ctx, session, vault, _ok, _warn, _fail) -> None:
+    """Vault fuses vs the declared set and vs IPOR's Fuse Whitelist (`check_fuses`)."""
+    from ipor_fusion.fuse_whitelist import (
+        FuseState, FuseWhitelist, check_fuses as sdk_check_fuses, fuse_whitelist_issues,
+    )
+    from ipor_fusion.types import FuseAddress, MarketId
+
+    chain_fuses = [Web3.to_checksum_address(a) for a in vault.get_fuses().call(session.ctx)]
+    declared = [deploy_ctx.fuse(f["name"]) for f in cfg.raw.get("fuses", [])]
+    standard = list(deploy_ctx.standard_fuses())
+    set_fails = fuse_set_row_problems(set(chain_fuses), set(declared), set(standard))
+
+    # Balance fuses live outside getFuses(). A non-whitelisted one is still a
+    # fuse the vault prices through, so the whitelist check covers it too.
+    balance_on_chain: list[str] = []
+    try:
+        balance_on_chain = [
+            Web3.to_checksum_address(bf.fuse) for bf in vault.read_balance_fuses(session.ctx)
+        ]
+    except Exception as exc:
+        _warn(f"check_fuses: could not read balance fuses ({exc}); action fuses still checked")
+
+    checked = list(dict.fromkeys([*chain_fuses, *balance_on_chain]))
+    mapping = {FuseAddress(addr): MarketId(_fuse_market_id(session.ctx.web3, addr)) for addr in checked}
+    balance_named = []
+    for bf in cfg.raw.get("balance_fuses", []):
+        try:
+            balance_named.append(FuseAddress(deploy_ctx.fuse(bf["fuse"])))
+        except Exception:
+            continue
+    whitelist = FuseWhitelist(deploy_ctx.fuse_whitelist)
+    check = sdk_check_fuses(session.ctx, whitelist, mapping)
+    issues = fuse_whitelist_issues(check, mapping, balance_fuses=[*balance_named, *balance_on_chain])
+    standard_l = {a.lower() for a in standard}
+    # The factory injects BalanceFuseBurnRequestFee beside BurnRequestFeeFuse.
+    # IPOR replaced it with ZeroBalanceFuse and dropped the old address from the
+    # whitelist, so a fresh clone carries a fuse check_fuses reports as not listed.
+    # That is the pending 02b upgrade, not a fuse the strategy planted.
+    burn_balance = deploy_ctx.snapshot.get("BalanceFuseBurnRequestFee")
+    if burn_balance:
+        standard_l.add(burn_balance.lower())
+    skipped = deploy_ctx.whitelist_gate_skipped
+    by_addr = {str(addr).lower(): entry for addr, entry in check.entries.items()}
+    wl_fails = []
+    for issue in issues:
+        entry = by_addr.get(issue.fuse.lower())
+        # fuse_whitelist_issues reports deprecated and removed as "inactive". A
+        # deprecated or no-longer-listed standard fuse is the pending 02b upgrade.
+        # A removed one, or any non-standard inactive fuse, fails.
+        factory_pending = issue.fuse.lower() in standard_l and entry is not None and entry.state in (
+            FuseState.NOT_LISTED, FuseState.DEFAULT, FuseState.DEPRECATED,
+        )
+        if factory_pending:
+            _warn(f"check_fuses: standard fuse pending upgrade (02b): {issue.message}")
+            continue
+        if skipped:
+            _warn(f"check_fuses: FuseWhitelist gate skipped ({skipped}): {issue.message}")
+            continue
+        wl_fails.append(f"check_fuses: {issue.message}")
+    if not set_fails and not wl_fails:
+        active = sum(1 for entry in check.entries.values() if entry.active)
+        _ok(
+            f"check_fuses: {active} on-chain fuses active on FuseWhitelist "
+            f"{deploy_ctx.fuse_whitelist} ({len(checked)} checked)"
+        )
+        return
+    for msg in [*set_fails, *wl_fails]:
+        _fail(_checksum_addresses(msg))
