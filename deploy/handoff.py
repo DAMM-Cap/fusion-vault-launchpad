@@ -51,6 +51,7 @@ SET_FLOORS_SELECTOR = function_signature_to_4byte_selector(
 # hasRole(PUBLIC_ROLE) is true for every account, and renounceRole reverts on it.
 PUBLIC_ROLE_NAME = "PUBLIC_ROLE"
 OWNER_ROLE_NAME = "OWNER_ROLE"
+GUARDIAN_ROLE_NAME = "GUARDIAN_ROLE"
 # Granted by step 10 from whitelist.initial_accounts, not by this handoff.
 SKIP_GRANT_ROLES = frozenset({"WHITELIST_ROLE"})
 
@@ -97,6 +98,25 @@ def mode_a(raw: Mapping[str, Any]) -> bool:
     return bool((raw.get("vault") or {}).get("deployer_temporary_owner"))
 
 
+def assign_alpha_problems(raw: Mapping[str, Any]) -> list[str]:
+    """Why ``--assign-alpha`` must not run. Empty means Mode B, where it still works.
+
+    The handoff renounces ATOMIST, which admins ALPHA. A later deployer-signed
+    grant therefore reverts. Keeping ATOMIST so that grant can succeed would
+    leave the deployer in control, which is the opposite of the handoff. Alpha
+    grants belong in ``roles.grants`` at handoff time. A late alpha is granted
+    by the new ATOMIST holder, not the deployer.
+    """
+    if not mode_a(raw):
+        return []
+    return [
+        "Mode A does not support --assign-alpha: the handoff renounces ATOMIST_ROLE, "
+        "which admins ALPHA_ROLE, so a later deployer-signed grant reverts. "
+        "Put the alpha grants in roles.grants so the handoff grants them while the "
+        "deployer still holds ATOMIST. A late alpha is granted by the new ATOMIST holder, not the deployer."
+    ]
+
+
 def appointed_owner(raw: Mapping[str, Any]) -> str | None:
     """The final owner named in the strategy, or None when it is not set."""
     override = (raw.get("vault") or {}).get("initial_owner_override")
@@ -129,8 +149,10 @@ def handoff_problems(raw: Mapping[str, Any], deployer: str | None = None) -> lis
     """Why this strategy must not hand off. Empty means the plan can be built.
 
     ``deployer`` is omitted at load time (the signer is not known yet). The
-    step passes it, so a handoff that would renounce the only owner is refused
-    before a transaction.
+    step passes it, so a handoff that would renounce the only owner, or that
+    would grant a role to the deployer, is refused before a transaction.
+    A non-zero GUARDIAN floor or grant delay is refused even at load: it
+    bricks the emergency pause.
     """
     problems: list[str] = []
     if not mode_a(raw):
@@ -182,10 +204,22 @@ def handoff_problems(raw: Mapping[str, Any], deployer: str | None = None) -> lis
                 f"floor for {role} is {delay}, above uint32 max {UINT32_MAX}; a grant cannot meet it"
             )
             continue
+        if role == GUARDIAN_ROLE_NAME and delay > 0:
+            problems.append(
+                f"floor for GUARDIAN_ROLE is {delay}s; a non-zero guardian floor bricks the "
+                "emergency pause (a delayed guardian cannot updateTargetClosed, IL-8384/8394/9658). "
+                "Omit it, or set 0."
+            )
         floor_for[role] = delay
 
     for grant in _grants(raw):
         role = grant.get("role")
+        if deployer is not None and _same_account(grant.get("account"), deployer):
+            problems.append(
+                f"grant of {role} names the deployer {_checksum(deployer)}; the held-roles "
+                "snapshot is taken before the multicall, so this grant would survive the "
+                "renounce. Name the appointed holder, not the deployer."
+            )
         if role in SKIP_GRANT_ROLES:
             continue
         try:
@@ -196,6 +230,12 @@ def handoff_problems(raw: Mapping[str, Any], deployer: str | None = None) -> lis
         if delay < 0 or delay > UINT32_MAX:
             problems.append(f"grant of {role} has execution delay {delay}, which does not fit uint32")
             continue
+        if role == GUARDIAN_ROLE_NAME and delay > 0:
+            problems.append(
+                f"grant of GUARDIAN_ROLE to {grant.get('account')} has execution delay {delay}s; "
+                "a non-zero guardian delay bricks the emergency pause "
+                "(a delayed guardian cannot updateTargetClosed, IL-8384/8394/9658)"
+            )
         floor = floor_for.get(role)
         if floor is not None and delay < floor:
             problems.append(

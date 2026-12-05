@@ -115,3 +115,20 @@ def test_mode_a_with_owner_grant_and_floor_passes_load():
         "grants": [{"role": "OWNER_ROLE", "account": owner, "execution_delay_seconds": 86400}],
     }
     _semantic_checks(cfg)
+
+
+def test_mode_a_nonzero_guardian_floor_is_refused_at_load():
+    cfg = _base()
+    owner = "0x1111111111111111111111111111111111111111"
+    cfg["vault"]["deployer_temporary_owner"] = True
+    cfg["vault"]["initial_owner_override"] = owner
+    cfg["roles"] = {
+        "execution_delay_seconds": 0,
+        "minimal_execution_delays": [{"role": "GUARDIAN_ROLE", "delay_seconds": 60}],
+        "grants": [
+            {"role": "OWNER_ROLE", "account": owner, "execution_delay_seconds": 0},
+            {"role": "GUARDIAN_ROLE", "account": owner, "execution_delay_seconds": 60},
+        ],
+    }
+    with pytest.raises(ValueError, match="floor for GUARDIAN_ROLE"):
+        _semantic_checks(cfg)

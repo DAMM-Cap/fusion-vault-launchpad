@@ -12,6 +12,7 @@ from deploy.handoff import (
     RENOUNCE_ROLE_SELECTOR,
     SET_FLOORS_SELECTOR,
     UINT32_MAX,
+    assign_alpha_problems,
     build_handoff,
     encode_grant,
     encode_set_floors,
@@ -130,6 +131,77 @@ def test_appointed_owner_equal_to_deployer_is_refused():
     ])
     problems = handoff_problems(raw, DEPLOYER)
     assert any("is the deployer" in p for p in problems)
+
+
+def test_grant_naming_the_deployer_is_refused_before_a_plan_exists():
+    """Held roles are snapshotted before the multicall, so a grant to the
+    deployer is applied and then not renounced. The reviewer reproduced this
+    with GUARDIAN_ROLE: the handoff mined and the deployer kept the role.
+    """
+    raw = _raw()
+    raw["roles"]["grants"].append(
+        {"role": "GUARDIAN_ROLE", "account": DEPLOYER.lower(), "execution_delay_seconds": 0}
+    )
+    problems = handoff_problems(raw, DEPLOYER)
+    assert any("GUARDIAN_ROLE" in p and "names the deployer" in p for p in problems)
+    with pytest.raises(HandoffRefused, match="names the deployer"):
+        _plan(raw)
+
+
+def test_nonzero_guardian_floor_is_refused():
+    """A delayed guardian cannot updateTargetClosed (IL-8384/8394/9658). A
+    matching grant delay must not make the floor acceptable.
+    """
+    raw = _raw(floors=[
+        {"role": "GUARDIAN_ROLE", "delay_seconds": 86400},
+        {"role": "OWNER_ROLE", "delay_seconds": 14 * 86400},
+        {"role": "ATOMIST_ROLE", "delay_seconds": 3 * 86400},
+    ])
+    for grant in raw["roles"]["grants"]:
+        if grant["role"] == "GUARDIAN_ROLE":
+            grant["execution_delay_seconds"] = 86400
+    problems = handoff_problems(raw, DEPLOYER)
+    assert any("floor for GUARDIAN_ROLE" in p and "emergency pause" in p for p in problems)
+    with pytest.raises(HandoffRefused, match="floor for GUARDIAN_ROLE"):
+        _plan(raw)
+
+
+def test_zero_guardian_floor_is_accepted():
+    raw = _raw(floors=[
+        {"role": "GUARDIAN_ROLE", "delay_seconds": 0},
+        {"role": "OWNER_ROLE", "delay_seconds": 14 * 86400},
+        {"role": "ATOMIST_ROLE", "delay_seconds": 3 * 86400},
+    ])
+    assert handoff_problems(raw, DEPLOYER) == []
+    _plan(raw)
+
+
+def test_nonzero_guardian_grant_delay_is_refused_without_a_floor():
+    raw = _raw()
+    for grant in raw["roles"]["grants"]:
+        if grant["role"] == "GUARDIAN_ROLE":
+            grant["execution_delay_seconds"] = 60
+    problems = handoff_problems(raw, DEPLOYER)
+    assert any("grant of GUARDIAN_ROLE" in p and "emergency pause" in p for p in problems)
+    with pytest.raises(HandoffRefused, match="emergency pause"):
+        _plan(raw)
+
+
+def test_deployer_named_grant_is_not_a_load_time_check():
+    """Load time does not know the signer. The step passes it and refuses then."""
+    raw = _raw()
+    raw["roles"]["grants"].append(
+        {"role": "GUARDIAN_ROLE", "account": DEPLOYER, "execution_delay_seconds": 0}
+    )
+    assert not any("names the deployer" in p for p in handoff_problems(raw))
+
+
+def test_assign_alpha_is_refused_in_mode_a_and_allowed_in_mode_b():
+    problems = assign_alpha_problems(_raw())
+    assert problems and "ATOMIST" in problems[0]
+    mode_b = _raw()
+    mode_b["vault"]["deployer_temporary_owner"] = False
+    assert assign_alpha_problems(mode_b) == []
 
 
 def test_mode_b_has_no_handoff_problems():
