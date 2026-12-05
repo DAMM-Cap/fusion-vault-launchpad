@@ -4,7 +4,7 @@ from pathlib import Path
 
 from deploy.config import StrategyConfig
 from deploy.context import load_context
-from deploy.verification import _audit_deployer, _check_fuses_row, recorded_deployer
+from deploy.verification import _audit_deployer, _check_fuses_row, recorded_deployer, role_grant_findings
 
 
 def test_recorded_deployer_comes_from_the_clone_notes():
@@ -76,3 +76,64 @@ def test_unresolved_balance_fuse_name_fails_closed_and_keeps_set_failures():
     fails = _row(cfg, _EmptyVault())
     assert any("could not resolve balance fuse" in msg and "NotARealFuse" in msg for msg in fails)
     assert any("extra fuse" in msg and EXTRA.lower() in msg.lower() for msg in fails)
+
+
+DEPLOYER = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
+OTHER = "0x" + "ab" * 20
+
+
+def test_mode_a_deployer_grant_is_renounced_not_skipped():
+    """Step 10 grants WHITELIST to the deployer; the handoff renounces it.
+
+    The absence is the handoff, not a signature skipped on the signing page.
+    """
+    grants = [
+        {"role": "WHITELIST_ROLE", "account": DEPLOYER},
+        {"role": "ATOMIST_ROLE", "account": OTHER},
+    ]
+
+    def is_member(role, account):
+        return role == "ATOMIST_ROLE" and account.lower() == OTHER.lower()
+
+    oks, warns = role_grant_findings(
+        grants, is_member=is_member, deployer_temporary_owner=True, deployer=DEPLOYER.lower(),
+    )
+    text = " ".join(oks + warns)
+    assert "WHITELIST_ROLE renounced by the handoff" in text
+    assert "skipped on the signing page" not in text
+
+
+def test_mode_a_grant_to_another_account_is_still_missing():
+    grants = [
+        {"role": "WHITELIST_ROLE", "account": DEPLOYER},
+        {"role": "GUARDIAN_ROLE", "account": OTHER},
+    ]
+    oks, warns = role_grant_findings(
+        grants, is_member=lambda role, account: False,
+        deployer_temporary_owner=True, deployer=DEPLOYER,
+    )
+    warn = " ".join(warns)
+    assert "GUARDIAN_ROLE" in warn and "skipped on the signing page" in warn
+    assert "WHITELIST_ROLE" not in warn
+    assert any("WHITELIST_ROLE renounced by the handoff" in msg for msg in oks)
+
+
+def test_mode_b_absent_deployer_grant_is_still_skipped():
+    oks, warns = role_grant_findings(
+        [{"role": "WHITELIST_ROLE", "account": DEPLOYER}],
+        is_member=lambda role, account: False,
+        deployer_temporary_owner=False, deployer=DEPLOYER,
+    )
+    assert any("WHITELIST_ROLE" in msg and "skipped on the signing page" in msg for msg in warns)
+    assert not any("renounced by the handoff" in msg for msg in oks)
+
+
+def test_mode_a_deployer_grant_still_held_is_present():
+    oks, warns = role_grant_findings(
+        [{"role": "WHITELIST_ROLE", "account": DEPLOYER}],
+        is_member=lambda role, account: True,
+        deployer_temporary_owner=True, deployer=DEPLOYER,
+    )
+    assert any("all 1 role grants present" in msg for msg in oks)
+    assert not warns
+    assert not any("renounced by the handoff" in msg for msg in oks)

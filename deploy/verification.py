@@ -52,6 +52,61 @@ def _audit_deployer(session, deployer: str | None) -> str | None:
     return None
 
 
+def role_grant_findings(
+    grants: list[dict],
+    *,
+    is_member,
+    deployer_temporary_owner: bool,
+    deployer: str | None,
+) -> tuple[list[str], list[str]]:
+    """(ok, warn) for the ``roles.grants`` read-back.
+
+    When ``deployer_temporary_owner`` is true, a grant whose account is the
+    deployer and who is not a member was renounced by ``13_mode_a_handoff``.
+    Step 10 grants ``WHITELIST_ROLE`` to that account; the handoff renounces
+    every role the deployer holds. That absence is not a signature skipped on
+    the signing page. A grant to any other account that is absent is still
+    missing. A grant the deployer still holds is present: the handoff has not
+    renounced it, and the deployer-holds-no-role row reports that separately.
+    """
+    present = 0
+    missing: list[str] = []
+    deferred: list[str] = []
+    renounced: list[str] = []
+    deployer_l = deployer.lower() if deployer else None
+    for grant in grants:
+        role = grant["role"]
+        account = grant.get("account") or ""
+        try:
+            held = is_member(role, account)
+        except Exception:
+            # Unknown role name or RPC backend lag — not a handoff renounce.
+            missing.append(role)
+            continue
+        if held:
+            present += 1
+        elif grant_is_deferred(grant):
+            deferred.append(role)
+        elif deployer_temporary_owner and deployer_l and account.lower() == deployer_l:
+            renounced.append(role)
+        else:
+            missing.append(role)
+    deferred_note = (
+        f"; {len(deferred)} alpha role(s) deferred until --assign-alpha" if deferred else ""
+    )
+    oks = [f"{', '.join(renounced)} renounced by the handoff"] if renounced else []
+    if not missing:
+        oks.append(f"all {present} role grants present{deferred_note}")
+        return oks, []
+    warn = (
+        f"role grants present={present}, missing={len(missing)} "
+        f"({', '.join(missing)}: skipped on the signing page or not yet granted)"
+        + deferred_note
+    )
+    return oks, [warn]
+
+
+
 def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None, deployer: str | None = None) -> dict:
     """Returns a dict report. Prints findings. Doesn't raise — caller decides."""
     report: dict = {"ok": [], "warn": [], "fail": []}
@@ -156,30 +211,24 @@ def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None, d
     except Exception as e:
         _warn(f"withdraw_window read failed: {e}")
 
-    # 4. roles
-    granted = 0
-    missing = []
-    deferred = []
-    for grant in cfg.raw["roles"]["grants"]:
-        try:
-            role_id = resolve_role_id(grant["role"])
-            addr = Web3.to_checksum_address(grant["account"])
-            status = access.has_role(role_id, addr).call(session.ctx)
-            if status.is_member:
-                granted += 1
-            elif grant_is_deferred(grant):
-                deferred.append(grant["role"])
-            else:
-                missing.append(grant["role"])
-        except Exception:
-            # Unknown role name or RPC backend lag — count as not-yet-present;
-            # verify() never raises, the caller decides on the report.
-            missing.append(grant["role"])
-    if not missing:
-        _ok(f"all {granted} role grants present" + (f"; {len(deferred)} alpha role(s) deferred until --assign-alpha" if deferred else ""))
-    else:
-        _warn(f"role grants present={granted}, missing={len(missing)} ({', '.join(missing)}: skipped on the signing page or not yet granted)"
-              + (f"; {len(deferred)} alpha role(s) deferred until --assign-alpha" if deferred else ""))
+    # 4. roles. A Mode A grant whose account is the deployer and who no longer
+    # holds it was renounced by 13_mode_a_handoff, not skipped on the signing page.
+    def _holds(role, account):
+        role_id = resolve_role_id(role)
+        addr = Web3.to_checksum_address(account)
+        return bool(access.has_role(role_id, addr).call(session.ctx).is_member)
+
+    temporary = bool((cfg.raw.get("vault") or {}).get("deployer_temporary_owner"))
+    oks, warns = role_grant_findings(
+        cfg.raw["roles"]["grants"],
+        is_member=_holds,
+        deployer_temporary_owner=temporary,
+        deployer=_audit_deployer(session, deployer),
+    )
+    for msg in oks:
+        _ok(msg)
+    for msg in warns:
+        _warn(msg)
 
     # 5. price feeds — CRITICAL HAZARD POINT.
     # Check the VAULT'S OWN oracle (the cloned price_manager that the vault prices
