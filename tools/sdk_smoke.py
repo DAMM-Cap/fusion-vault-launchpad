@@ -1,4 +1,4 @@
-"""SDK contract smoke: drive real step code through the installed ipor-fusion SDK, no chain.
+"""SDK contract smoke: drive real step code through the installed ipor-fusion SDK.
 
 `import-smoke` proves the modules import, but the steps only touch the SDK's wrapper API
 when they broadcast: an SDK major that changes how wrappers are built or how a call is
@@ -8,11 +8,24 @@ in broadcast mode on a real `Web3Context` with a key, over an in-memory node, wi
 pipeline's own nonce and target-guard patches installed, then decodes every signed
 transaction and checks its target, calldata and nonce against an independent encoding.
 
+It also opens a Polygon session through `Web3Context.from_url` (anvil chain id 137, or a
+local stub that reports 137 when anvil is not installed). 4.4.0 already injects the PoA
+middleware there; a second inject raises Web3ValueError.
+
     python tools/sdk_smoke.py     # exit 0 = every check passed
 """
 from __future__ import annotations
 
+import json
+import os
+import shutil
+import socket
+import subprocess
 import sys
+import threading
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -118,6 +131,119 @@ def sent(node: MemoryNode) -> list[tuple[str, bytes, int]]:
     return out
 
 
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _wait_for_chain(url: str, chain_id: int, timeout_s: float = 20.0) -> None:
+    deadline = time.time() + timeout_s
+    last = "no response"
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_chainId", "params": []}).encode()
+    while time.time() < deadline:
+        try:
+            req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=0.5) as resp:
+                answered = int(json.loads(resp.read())["result"], 16)
+            if answered == chain_id:
+                return
+            last = f"chain {answered}"
+        except Exception as exc:
+            last = str(exc)
+        time.sleep(0.1)
+    raise RuntimeError(f"{url} did not report chain {chain_id}: {last}")
+
+
+def _poa_endpoint() -> tuple[str, object, str]:
+    if shutil.which("anvil"):
+        port = _free_port()
+        proc = subprocess.Popen(
+            ["anvil", "--chain-id", "137", "--port", str(port), "--silent"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        url = f"http://127.0.0.1:{port}"
+
+        def stop() -> None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+        try:
+            _wait_for_chain(url, 137)
+        except Exception:
+            stop()
+            raise
+        return url, stop, "anvil"
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            req = json.loads(raw)
+            method = req.get("method")
+            result = {
+                "eth_chainId": hex(137),
+                "web3_clientVersion": "smoke/poa-stub",
+                "net_version": "137",
+            }.get(method)
+            if result is None:
+                payload = {"jsonrpc": "2.0", "id": req.get("id"), "error": {"code": -32601, "message": method}}
+            else:
+                payload = {"jsonrpc": "2.0", "id": req.get("id"), "result": result}
+            encoded = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def log_message(self, *_args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, name="poa-stub", daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    return url, server.shutdown, "stub"
+
+
+def check_poa_session(failures: list[str]) -> str:
+    from deploy.config import StrategyConfig
+    from deploy.context import load_context
+    from deploy.sdk_session import open_session
+
+    url, stop, kind = _poa_endpoint()
+    saved_rpc = os.environ.get("RPC_URL")
+    saved_key = os.environ.get("DEPLOYER_PRIVATE_KEY")
+    os.environ["RPC_URL"] = url
+    os.environ.pop("DEPLOYER_PRIVATE_KEY", None)
+    try:
+        cfg = StrategyConfig(raw={
+            "meta": {"name": "poa-smoke"},
+            "chain": {"id": 137, "context": "polygon-fusion"},
+            "execution": {"gas_multiplier": 1.25, "state_file": ".deploy-state/poa-smoke.json"},
+            "vault": {"initial_owner_override": "0x" + "11" * 20},
+        }, path=Path("strategies/poa-smoke.json"))
+        session = open_session(cfg, load_context("polygon-fusion", chain_id=137), broadcast=False)
+        chain = int(session.ctx.web3.eth.chain_id)
+        if chain != 137:
+            failures.append(f"polygon open_session reported chain {chain}")
+    except Exception as exc:
+        failures.append(f"polygon open_session via {kind} crashed: {type(exc).__name__}: {exc}")
+    finally:
+        if saved_rpc is None:
+            os.environ.pop("RPC_URL", None)
+        else:
+            os.environ["RPC_URL"] = saved_rpc
+        if saved_key is None:
+            os.environ.pop("DEPLOYER_PRIVATE_KEY", None)
+        else:
+            os.environ["DEPLOYER_PRIVATE_KEY"] = saved_key
+        stop()
+    return kind
+
+
 def check_unverified_exit(failures: list[str]) -> None:
     from deploy.cli import abandon_unverified_rehearsal
 
@@ -199,12 +325,13 @@ def main() -> int:
         failures.append("the guarded transaction reached the node")
 
     check_unverified_exit(failures)
+    poa = check_poa_session(failures)
 
     for f in failures:
         print(f"FAIL {f}")
     if not failures:
         print(f"sdk smoke ok: {len(got)} transactions through the SDK wrappers, nonces {[n for *_, n in got]}, "
-              f"guard refused a codeless target, unverified exit clean")
+              f"guard refused a codeless target, unverified exit clean, polygon session via {poa}")
     return 1 if failures else 0
 
 
