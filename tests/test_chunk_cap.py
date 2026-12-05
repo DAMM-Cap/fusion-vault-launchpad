@@ -68,10 +68,10 @@ def test_chain_without_a_row_keeps_the_block_limit_and_says_so():
     assert said and "999" in said[0] and "no per-chain" in said[0]
 
 
-def test_mainnet_caps_budget_keeps_the_default_gas_multiplier_inside_eip7825():
-    caps = batch_caps(1, 45_000_000)
-    assert caps.row and caps.gas_budget == 13_421_772
-    assert int(caps.gas_budget * 1.25) <= MAINNET_GAS                       # SDK default gas_multiplier = 1.25
+def test_mainnet_caps_budget_uses_the_configured_multiplier():
+    caps = batch_caps(1, 45_000_000, gas_multiplier=1.25)
+    assert caps.row and caps.gas_budget == 13_421_772 and caps.gas_multiplier == 1.25
+    assert int(caps.gas_budget * caps.gas_multiplier) <= MAINNET_GAS
 
 
 # --- the splitter ------------------------------------------------------------------------------
@@ -79,21 +79,21 @@ def test_mainnet_caps_budget_keeps_the_default_gas_multiplier_inside_eip7825():
 def test_gas_split_regression_9m_calls_no_longer_share_a_mainnet_transaction():
     """Before the cap, three 9M-gas vault calls packed as 18M + 9M: the first transaction broke EIP-7825."""
     calls = [_call(VAULT, s, gas=9_000_000) for s in "abc"]
-    txs = access_manager_txs(calls, AM, {VAULT}, batch_gas_limit(1, 45_000_000), chain_id=1)
+    txs = access_manager_txs(calls, AM, {VAULT}, batch_gas_limit(1, 45_000_000), chain_id=1, gas_multiplier=1.25)
     assert [len(t["calls"]) for t in txs] == [1, 1, 1] and _steps(txs) == ["a", "b", "c"]
     assert all(t["gas_used"] <= MAINNET_GAS for t in txs)
 
 
 def test_byte_split_regression_two_80kb_calls_no_longer_share_a_transaction():
     calls = [_call(VAULT, s, size=80_000) for s in "abc"]
-    txs = access_manager_txs(calls, AM, {VAULT}, 30_000_000, chain_id=1)
+    txs = access_manager_txs(calls, AM, {VAULT}, 30_000_000, chain_id=1, gas_multiplier=1.25)
     assert [len(t["calls"]) for t in txs] == [1, 1, 1] and _steps(txs) == ["a", "b", "c"]
     assert all(t["signed_bytes"] <= MAINNET_BYTES for t in txs)
 
 
 def test_small_calls_still_share_one_transaction():
     calls = [_call(VAULT, f"s{i}") for i in range(50)]
-    txs = access_manager_txs(calls, AM, {VAULT}, 30_000_000, chain_id=1)
+    txs = access_manager_txs(calls, AM, {VAULT}, 30_000_000, chain_id=1, gas_multiplier=1.25)
     assert len(txs) == 1 and len(txs[0]["calls"]) == 50
 
 
@@ -103,7 +103,7 @@ def test_mixed_plan_keeps_order_and_every_chunk_is_within_both_caps():
         calls.append(_call(VAULT, f"v{i:02d}", gas=500_000 + 37_000 * (i % 7), size=3_000 + 1_900 * (i % 5)))
         if i % 13 == 12:
             calls.append(_call(FACTORY, f"feed{i}", gas=300_000, size=200))
-    txs = access_manager_txs(calls, AM, {VAULT}, batch_gas_limit(1, 45_000_000), chain_id=1)
+    txs = access_manager_txs(calls, AM, {VAULT}, batch_gas_limit(1, 45_000_000), chain_id=1, gas_multiplier=1.25)
     assert _steps(txs) == [c["step"] for c in calls]
     assert len(txs) > 3
     for t in txs:
@@ -111,13 +111,13 @@ def test_mixed_plan_keeps_order_and_every_chunk_is_within_both_caps():
 
 
 def test_signed_bytes_is_measured_on_the_packed_transaction():
-    txs = access_manager_txs([_call(VAULT, "a", size=1_000)], AM, {VAULT}, 30_000_000, chain_id=1)
+    txs = access_manager_txs([_call(VAULT, "a", size=1_000)], AM, {VAULT}, 30_000_000, chain_id=1, gas_multiplier=1.25)
     data = bytes.fromhex(txs[0]["data"][2:])
     assert txs[0]["signed_bytes"] == signed_tx_size_bound(data) and len(data) > 1_000      # execute() + multicall() framing
 
 
 def test_standalone_calls_are_measured_too():
-    txs = access_manager_txs([_call(FACTORY, "01_clone", size=600)], AM, {VAULT}, 30_000_000, chain_id=1)
+    txs = access_manager_txs([_call(FACTORY, "01_clone", size=600)], AM, {VAULT}, 30_000_000, chain_id=1, gas_multiplier=1.25)
     assert txs[0]["signed_bytes"] == signed_tx_size_bound(b"\xab" * 600)
 
 
@@ -125,31 +125,50 @@ def test_standalone_calls_are_measured_too():
 
 def test_one_call_over_the_byte_cap_is_refused_naming_the_cap():
     with pytest.raises(RuntimeError, match=r"131,072 signed bytes.*oversize"):
-        access_manager_txs([_call(VAULT, "oversize", size=131_000)], AM, {VAULT}, 30_000_000, chain_id=1)
+        access_manager_txs([_call(VAULT, "oversize", size=131_000)], AM, {VAULT}, 30_000_000, chain_id=1, gas_multiplier=1.25)
 
 
 def test_standalone_call_over_the_byte_cap_is_refused():
     with pytest.raises(RuntimeError, match=r"131,072 signed bytes"):
-        access_manager_txs([_call(FACTORY, "big_factory_call", size=131_000)], AM, {VAULT}, 30_000_000, chain_id=1)
+        access_manager_txs([_call(FACTORY, "big_factory_call", size=131_000)], AM, {VAULT}, 30_000_000, chain_id=1, gas_multiplier=1.25)
 
 
 def test_one_call_over_eip7825_gas_is_refused_naming_the_cap():
     with pytest.raises(RuntimeError, match=r"16,777,216.*oversize"):
-        access_manager_txs([_call(VAULT, "oversize", gas=MAINNET_GAS + 1)], AM, {VAULT}, MAINNET_GAS, chain_id=1)
+        access_manager_txs([_call(VAULT, "oversize", gas=MAINNET_GAS + 1)], AM, {VAULT}, MAINNET_GAS, chain_id=1, gas_multiplier=1.25)
 
 
-def test_one_call_the_default_gas_multiplier_would_push_past_eip7825_is_refused():
+def test_one_call_the_configured_multiplier_would_push_past_eip7825_is_refused():
     with pytest.raises(RuntimeError, match=r"13,421,772"):
-        access_manager_txs([_call(VAULT, "oversize", gas=14_000_000)], AM, {VAULT}, MAINNET_GAS, chain_id=1)
+        access_manager_txs([_call(VAULT, "oversize", gas=14_000_000)], AM, {VAULT}, MAINNET_GAS, chain_id=1, gas_multiplier=1.25)
+
+
+def test_multiplier_above_125_refuses_a_call_the_old_budget_would_sign_over_the_cap():
+    """Regression: the fixed 80% budget (13,421,772) signed at 1.5 is 20,132,658 gas, which geth rejects under EIP-7825."""
+    assert int(13_421_772 * 1.5) > MAINNET_GAS
+    caps = batch_caps(1, 45_000_000, gas_multiplier=1.5)
+    assert caps.gas_budget == 11_184_810
+    assert int(caps.gas_budget * 1.5) <= MAINNET_GAS
+    with pytest.raises(RuntimeError, match=r"gas_multiplier 1.5"):
+        access_manager_txs([_call(VAULT, "oversize", gas=13_421_772)], AM, {VAULT}, MAINNET_GAS, chain_id=1, gas_multiplier=1.5)
+
+
+def test_missing_or_non_positive_multiplier_is_refused():
+    with pytest.raises(RuntimeError, match="gas_multiplier"):
+        batch_caps(1, MAINNET_GAS)
+    with pytest.raises(RuntimeError, match="gas_multiplier"):
+        batch_caps(1, MAINNET_GAS, gas_multiplier=0)
+    with pytest.raises(RuntimeError, match="gas_multiplier"):
+        access_manager_txs([_call(VAULT, "a")], AM, {VAULT}, MAINNET_GAS, chain_id=1)
 
 
 def test_call_exactly_at_the_gas_budget_is_accepted():
-    txs = access_manager_txs([_call(VAULT, "edge", gas=13_421_772)], AM, {VAULT}, MAINNET_GAS, chain_id=1)
+    txs = access_manager_txs([_call(VAULT, "edge", gas=13_421_772)], AM, {VAULT}, MAINNET_GAS, chain_id=1, gas_multiplier=1.25)
     assert len(txs) == 1
 
 
 def test_a_larger_legacy_limit_cannot_loosen_a_chain_row():
-    txs = access_manager_txs([_call(VAULT, s, gas=9_000_000) for s in "ab"], AM, {VAULT}, 100_000_000, chain_id=1)
+    txs = access_manager_txs([_call(VAULT, s, gas=9_000_000) for s in "ab"], AM, {VAULT}, 100_000_000, chain_id=1, gas_multiplier=1.25)
     assert len(txs) == 2
 
 
@@ -164,8 +183,9 @@ def test_chain_without_a_row_has_no_byte_cap():
 
 def test_chunk_plan_lists_caps_and_every_chunk():
     calls = [_call(VAULT, s, gas=9_000_000) for s in "ab"]
-    txs = access_manager_txs(calls, AM, {VAULT}, MAINNET_GAS, chain_id=1)
-    plan = chunk_plan(txs, batch_caps(1, MAINNET_GAS), chain_id=1)
+    txs = access_manager_txs(calls, AM, {VAULT}, MAINNET_GAS, chain_id=1, gas_multiplier=1.25)
+    plan = chunk_plan(txs, batch_caps(1, MAINNET_GAS, gas_multiplier=1.25), chain_id=1)
     assert plan["chain_id"] == 1 and plan["max_gas"] == MAINNET_GAS and plan["max_signed_tx_bytes"] == MAINNET_BYTES
+    assert plan["gas_multiplier"] == 1.25 and plan["chunks"][0]["label"].startswith("AccessManager.multicall")
     assert [c["calls"] for c in plan["chunks"]] == [["a"], ["b"]]
     assert all(c["gas_used"] <= plan["max_gas"] and c["signed_bytes"] <= plan["max_signed_tx_bytes"] for c in plan["chunks"])

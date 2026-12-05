@@ -15,6 +15,7 @@ if not RPC:
 from eth_account import Account
 from eth_utils import to_checksum_address
 from ipor_fusion.core.access import AccessManager
+from ipor_fusion.core.context import Web3Context
 from ipor_fusion.core.fusion_factory import FusionFactory
 from web3 import Web3
 
@@ -25,7 +26,9 @@ FACTORY = "0xcd05909C4A1F8E501e4ED554cEF4Ed5E48D9b852"      # v11 FusionFactory 
 WETH = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
 DEPLOYER = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"      # anvil account 0, unlocked on the fork
 ROLE = 100                                                   # ATOMIST_ROLE: administered by the OWNER role the deployer holds
-GAS_CAP, BYTE_CAP, BUDGET = 16_777_216, 131_072, 13_421_772
+GAS_CAP, BYTE_CAP = 16_777_216, 131_072
+GAS_MULTIPLIER = 1.5                                          # above the SDK default, so a fixed 80% budget would sign over EIP-7825
+ANVIL_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"  # anvil account 0, public dev key
 
 
 @pytest.fixture(scope="module")
@@ -85,43 +88,49 @@ def test_large_mainnet_setup_is_chunked_inside_both_caps_and_executes(fork, vaul
 
     limit = batch.batch_gas_limit(fork.eth.chain_id, fork.eth.get_block("latest")["gasLimit"])
     assert limit == GAS_CAP
-    txs = batch.access_manager_txs(calls, am, {str(vault.plasma_vault)}, limit, chain_id=fork.eth.chain_id)
-    plan = batch.chunk_plan(txs, batch.batch_caps(fork.eth.chain_id, limit), chain_id=fork.eth.chain_id)
-    json.dumps(plan)                                                    # the plan a reviewer reads is serialisable
+    txs = batch.access_manager_txs(calls, am, {str(vault.plasma_vault)}, limit, chain_id=fork.eth.chain_id, gas_multiplier=GAS_MULTIPLIER)
+    plan = batch.chunk_plan(txs, batch.batch_caps(fork.eth.chain_id, limit, gas_multiplier=GAS_MULTIPLIER), chain_id=fork.eth.chain_id)
+    json.dumps(plan)                                                    # the plan the CLI prints
     print("\nchunk plan:", json.dumps({k: v for k, v in plan.items() if k != "chunks"}))
     for i, c in enumerate(plan["chunks"], 1):
-        print(f"  chunk {i}: gas {c['gas_used']:,} · <= {c['signed_bytes']:,} signed bytes · {len(c['calls'])} call(s)")
+        print(f"  chunk {i}: gas {c['gas_used']:,} · <= {c['signed_bytes']:,} signed bytes · {len(c['calls'])} call(s) · {c['label']}")
 
-    assert len(txs) >= 5
+    assert len(txs) >= 5 and plan["gas_multiplier"] == GAS_MULTIPLIER
     assert [c["step"] for t in txs for c in t["calls"]] == [c["step"] for c in calls]          # order preserved
+    assert all(t["gas_used"] <= plan["gas_budget"] for t in txs)
     key = Account.create().key
     for t in txs:
-        assert t["gas_used"] <= BUDGET <= GAS_CAP
         signed = Account.sign_transaction({"type": 2, "chainId": 1, "nonce": 7, "maxPriorityFeePerGas": 10**9, "maxFeePerGas": 10**11,
-                                           "gas": int(t["gas_used"] * 1.25), "to": to_checksum_address(t["to"]), "value": 0,
+                                           "gas": t["gas_used"], "to": to_checksum_address(t["to"]), "value": 0,
                                            "data": bytes.fromhex(t["data"][2:]), "accessList": []}, key)
-        assert int(t["gas_used"] * 1.25) <= GAS_CAP                      # the SDK's default gas multiplier stays inside EIP-7825
         assert len(signed.raw_transaction) <= t["signed_bytes"] <= BYTE_CAP
     assert all(sum(c["step"].startswith("fat") for c in t["calls"]) <= 1 for t in txs)      # the fat calls never share a transaction
     assert sum(c["step"].startswith("fat") for t in txs for c in t["calls"]) == 3
 
-    first = next(t for t in txs if t["to"] == am and all(c["to"] == am for c in t["calls"]))
-    h = fork.eth.send_transaction({"from": DEPLOYER, "to": am, "data": first["data"], "gas": int(first["gas_used"] * 1.25)})
+    first = next(t for t in txs if t["to"].lower() == am.lower() and all(c["to"].lower() == am.lower() for c in t["calls"]))
+    ctx = Web3Context.from_url(fork.provider.endpoint_uri, private_key=ANVIL_KEY, gas_multiplier=GAS_MULTIPLIER)
+    built = ctx.build_transaction(to_checksum_address(first["to"]), bytes.fromhex(first["data"][2:]))
+    signed = Account.sign_transaction({"type": 2, "chainId": built["chainId"], "nonce": built["nonce"], "gas": built["gas"],
+                                      "maxFeePerGas": built["maxFeePerGas"], "maxPriorityFeePerGas": built["maxPriorityFeePerGas"],
+                                      "to": built["to"], "value": 0, "data": built["data"]}, ANVIL_KEY)
+    h = fork.eth.send_raw_transaction(signed.raw_transaction)
+    mined = fork.eth.get_transaction(h)
+    assert int(mined["gas"]) == int(built["gas"]) <= GAS_CAP              # the gas the real send path signs, not a hand-made limit
     assert fork.eth.wait_for_transaction_receipt(h)["status"] == 1
     for account, _ in grants[:len(first["calls"])]:
         out = fork.eth.call({"to": am, "data": AccessManager(am).has_role(ROLE, account).calldata})
         assert int.from_bytes(out[:32], "big") == 1, f"{account} did not receive role {ROLE}"
     after = grants[len(first["calls"])][0]
     out = fork.eth.call({"to": am, "data": AccessManager(am).has_role(ROLE, after).calldata})
-    assert int.from_bytes(out[:32], "big") == 0                          # chunk 1 carried exactly its own calls
+    assert int.from_bytes(out[:32], "big") == 0                          # the chunk carried exactly its own calls
 
 
 def test_oversized_single_actions_fail_loudly(fork, vault):
     am, v = str(vault.access_manager), str(vault.plasma_vault)
     big_bytes = {"to": v, "data": "0x" + "ab" * 200_000, "value": "0x0", "gas_used": 100_000, "step": "big", "label": "200 KB vault call"}
     with pytest.raises(RuntimeError, match=r"131,072 signed bytes"):
-        batch.access_manager_txs([big_bytes], am, {v}, GAS_CAP, chain_id=1)
+        batch.access_manager_txs([big_bytes], am, {v}, GAS_CAP, chain_id=1, gas_multiplier=1.25)
     big_gas = {"to": v, "data": "0x1234", "value": "0x0", "gas_used": GAS_CAP + 1, "step": "big", "label": "17M gas vault call"}
     with pytest.raises(RuntimeError, match=r"16,777,216 gas"):
-        batch.access_manager_txs([big_gas], am, {v}, GAS_CAP, chain_id=1)
+        batch.access_manager_txs([big_gas], am, {v}, GAS_CAP, chain_id=1, gas_multiplier=1.25)
     assert signed_tx_size_bound(b"\xab" * 200_000) > BYTE_CAP
