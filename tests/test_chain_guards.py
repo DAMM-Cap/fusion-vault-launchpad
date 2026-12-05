@@ -78,16 +78,6 @@ def test_zero_and_opt_out():
     assert price_problem("meme", 1, 8, allow_outside=True) is None
 
 
-def test_permission_audit_flags_leftovers_only():
-    from deploy.chain_guards import permission_problems, role_holders
-    me, guardian, vault, safe, parent = ("0x" + c * 40 for c in "12345")
-    held = role_holders([("granted", 1, safe), ("granted", 100, safe), ("granted", 1, me), ("revoked", 1, safe),
-                         ("granted", 2, guardian), ("granted", 3, vault), ("granted", 4, "0x" + "6" * 40),
-                         ("granted", 800, parent)])
-    fails, notes = permission_problems(held, {me, guardian}, {vault})
-    assert fails == [f"{safe} holds ATOMIST (100) but the spec does not grant it"]   # OWNER was revoked, ATOMIST left behind
-    assert notes == [f"{parent} may deposit (WHITELIST)"]
-
 
 def test_role_table_keeps_latest_grant_delay_and_drops_revokes():
     from deploy.chain_guards import role_table

@@ -35,7 +35,7 @@ from deploy.chain_guards import resume_error, resume_problems
 from deploy.state import hash_config, load_state, save_state
 from deploy.steps import all_steps
 from deploy.rehearsal import rehearse
-from deploy.verification import verify
+from deploy.verification import recorded_deployer, verify
 
 
 def _artifact_path(state_path: Path, mode: str) -> Path:
@@ -384,7 +384,7 @@ def main(argv=None, *, shared_signer=None, signer_meta=None):
     if args.verify_only:
         if not state.fusion_instance:
             sys.exit("No prior state — nothing to verify.")
-        verify(cfg, deploy_ctx, session, state.fusion_instance, _clone_block(session, state))
+        verify(cfg, deploy_ctx, session, state.fusion_instance, _clone_block(session, state), deployer=recorded_deployer(state))
         return
 
     if args.rehearse_only:
@@ -445,7 +445,7 @@ def main(argv=None, *, shared_signer=None, signer_meta=None):
 
     vreport = None
     if state.fusion_instance:
-        vreport = verify(cfg, deploy_ctx, session, state.fusion_instance, _clone_block(session, state))
+        vreport = verify(cfg, deploy_ctx, session, state.fusion_instance, _clone_block(session, state), deployer=recorded_deployer(state))
         if signer:
             signer.finish({"ok": not vreport["fail"], "verification": vreport, "state_file": str(state_path),
                            "run_artifact": str(artifact)})

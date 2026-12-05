@@ -255,6 +255,16 @@ def test_verifier_rows_pass_after_handoff_and_fail_when_broken():
         print("pre-renounce report:\n" + _report_text(before), flush=True)
         _assert_contains(before, "fail", "still holds", "deployer still holding a role")
         _assert_contains(before, "fail", DEPLOYER, "deployer address in the role failure")
+        zero = "0x" + "00" * 20
+        keyless = verify(
+            cfg, deploy_ctx, SimpleNamespace(ctx=ctx, signer=zero), instance_dict,
+            since_block=since, deployer=DEPLOYER,
+        )
+        _assert_contains(keyless, "fail", "still holds", "keyless verify uses the recorded deployer")
+        _assert_contains(keyless, "fail", DEPLOYER, "recorded deployer address, not the zero signer")
+        assert not any(
+            zero.lower() in msg.lower() and "still holds" in msg.lower() for msg in keyless["fail"]
+        ), _report_text(keyless)
 
         for role in (fuse_manager, atomist, owner):
             if _has_role(w3, access_manager, role, DEPLOYER):
@@ -281,6 +291,67 @@ def test_verifier_rows_pass_after_handoff_and_fail_when_broken():
             ok = w3.provider.make_request("evm_revert", [snapshot_id])["result"]
             if not ok:
                 raise RuntimeError(f"evm_revert rejected {snapshot_id}")
+        # These two must fail on a head that warns on every deprecated standard
+        # fuse, and that calls the factory balance fuse a pending upgrade.
+        proof_gaps = []
+        factory_balance = Web3.to_checksum_address(
+            deploy_ctx.snapshot.require("BalanceFuseBurnRequestFee", "factory balance fuse")
+        )
+        factory_warned = any(
+            factory_balance.lower() in msg.lower()
+            and "no whitelist entry" in msg.lower()
+            and "not cleared by any step" in msg.lower()
+            for msg in passed["warn"]
+        )
+        factory_failed = any(factory_balance.lower() in msg.lower() for msg in passed["fail"])
+        if not factory_warned or factory_failed:
+            proof_gaps.append(
+                "factory no-entry balance fuse must warn (not fail) and name the reason\n"
+                + _report_text(passed)
+            )
+
+        deprecated = Web3.to_checksum_address(
+            deploy_ctx.snapshot.require("BurnRequestFeeFuse", "deprecated standard fuse")
+        )
+        dep_status = read_fuse_statuses(
+            w3, deploy_ctx.fuse_whitelist, [("BurnRequestFeeFuse", deprecated)],
+        )[0]
+        if dep_status.state != STATE_DEPRECATED or not dep_status.listed:
+            raise RuntimeError(
+                f"BurnRequestFeeFuse {deprecated} is not a listed deprecated fuse: {dep_status}"
+            )
+        deploy_ctx.set_fuse_override("DeprecatedFeeFuse", deprecated)
+        deprecated_cfg = StrategyConfig(raw={
+            **cfg.raw,
+            "fuses": [*cfg.raw["fuses"], {"name": "DeprecatedFeeFuse"}],
+        }, path=cfg.path)
+        snapshot_id = snap()
+        try:
+            _send(w3, APPOINTED, vault, _calldata("addFuses(address[])", ["address[]"], [[deprecated]]))
+            deprecated_report = verify(
+                deprecated_cfg, deploy_ctx, session, instance_dict, since_block=since,
+            )
+            print("deprecated-fuse report:\n" + _report_text(deprecated_report), flush=True)
+            named = any(
+                msg.lower().startswith("check_fuses:")
+                and deprecated.lower() in msg.lower()
+                and "deprecated" in msg.lower()
+                for msg in deprecated_report["fail"]
+            )
+            warned_by_row = any(
+                msg.lower().startswith("check_fuses:") and deprecated.lower() in msg.lower()
+                for msg in deprecated_report["warn"]
+            )
+            if not named or warned_by_row:
+                proof_gaps.append(
+                    "declared deprecated-but-whitelisted fuse must fail, not warn\n"
+                    + _report_text(deprecated_report)
+                )
+        finally:
+            revert(snapshot_id)
+        if proof_gaps:
+            raise AssertionError("verifier-row regressions missing:\n\n" + "\n\n".join(proof_gaps))
+
 
         def broken(mutate, needle: str, what: str) -> None:
             snapshot_id = snap()

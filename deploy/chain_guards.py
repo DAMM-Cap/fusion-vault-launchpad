@@ -95,14 +95,6 @@ ROLE_NAMES = {0: "ADMIN", 1: "OWNER", 2: "GUARDIAN", 3: "TECH_PLASMA_VAULT", 4: 
               1000: "UPDATE_MARKETS_BALANCES", 1100: "UPDATE_REWARDS_BALANCE", 1200: "PRICE_ORACLE_MIDDLEWARE_MANAGER"}
 
 
-def role_holders(events: list[tuple]) -> set[tuple[int, str]]:
-    """Replay RoleGranted / RoleRevoked events, in chain order, into the current (role, account) set.
-
-    Each event is ``("granted" | "revoked", role_id, account)`` or the same with a
-    trailing execution delay. The delay is ignored here; `role_table` keeps it.
-    """
-    return {(h.role, h.account) for h in role_table(events)}
-
 
 @dataclass(frozen=True, slots=True)
 class RoleHolding:
@@ -179,19 +171,3 @@ def role_row_problems(
     return fails, notes
 
 
-def permission_problems(held: set[tuple[int, str]], spec_accounts: set[str], system_contracts: set[str]) -> tuple[list[str], list[str]]:
-    """(fails, notes). Every role holder must be an account the spec names (roles.grants, the
-    deployer), one of the vault's own contracts, or the IPOR DAO in its DAO role. WHITELIST holders
-    (depositors) are listed, not failed. Anything else is a leftover permission."""
-    spec = {a.lower() for a in spec_accounts}
-    system = {a.lower() for a in system_contracts}
-    fails, notes = [], []
-    for role, account in sorted(held):
-        name = ROLE_NAMES.get(role, str(role))
-        if account in spec or account in system or role == IPOR_DAO_ROLE:
-            continue
-        if role == WHITELIST_ROLE:
-            notes.append(f"{account} may deposit (WHITELIST)")
-            continue
-        fails.append(f"{account} holds {name} ({role}) but the spec does not grant it")
-    return fails, notes
