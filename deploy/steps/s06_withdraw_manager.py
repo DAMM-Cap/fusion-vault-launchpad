@@ -10,7 +10,7 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
     if state.has_step(NAME):
         print(f"[{NAME}] already done — skipping")
         return
-    wm = WithdrawManager(session.ctx, instance["withdraw_manager"])
+    wm = WithdrawManager(instance["withdraw_manager"])
     window = int(cfg.raw["withdraw_manager"]["window_seconds"])
     if window <= 0:
         # Instant-only vault: no scheduled withdraw window. The WithdrawManager
@@ -27,7 +27,7 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
     )
     if not broadcast:
         return
-    receipt = wm.update_withdraw_window(window).send()
+    receipt = wm.update_withdraw_window(window).send(session.ctx)
     tx_hash = receipt["transactionHash"].hex()
     print(f"[{NAME}] tx {tx_hash} gas={receipt['gasUsed']}")
     rec.executed = True

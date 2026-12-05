@@ -2,9 +2,10 @@
 # Pinned to the versions the pipeline was validated against.
 #
 # ipor-fusion is the public IPOR Fusion Python SDK: https://github.com/IPOR-Labs/ipor-fusion.py
-# The pipeline needs `ipor_fusion.core.fusion_factory` and `ipor_fusion.core.context`
-# (present since 3.x on PyPI).
-ipor-fusion==3.7.0
+# The pipeline needs `ipor_fusion.core.fusion_factory` and `ipor_fusion.core.context`.
+# 4.x contract wrappers are context-free: build them with the address only and pass
+# the Web3Context to `.send(ctx)` / `.call(ctx)` (see the SDK's MIGRATION_4.md).
+ipor-fusion==4.4.0
 web3==7.16.0
 eth-abi==5.2.0
 eth-utils==6.0.0

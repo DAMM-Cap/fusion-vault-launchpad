@@ -12,7 +12,7 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
     if state.has_step(NAME):
         print(f"[{NAME}] already done — skipping")
         return
-    vault = PlasmaVault(session.ctx, instance["plasma_vault"])
+    vault = PlasmaVault(instance["plasma_vault"])
     tx_hashes = []
     for entry in cfg.raw["substrates"]:
         market_id = deploy_ctx.market_id(entry["market"])
@@ -27,7 +27,7 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
         )
         if not broadcast:
             continue
-        receipt = vault.grant_market_substrates(market_id, bytes_list).send()
+        receipt = vault.grant_market_substrates(market_id, bytes_list).send(session.ctx)
         tx_hash = receipt["transactionHash"].hex()
         tx_hashes.append(tx_hash)
         rec.executed = True

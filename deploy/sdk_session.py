@@ -42,7 +42,7 @@ from deploy.plan import RunRecorder
 from deploy.state import hash_config
 from deploy.chain_guards import target_problem
 
-POA_CHAIN_IDS = {137}
+
 
 
 def _install_monotonic_nonce(ctx) -> None:
@@ -62,8 +62,8 @@ def _install_monotonic_nonce(ctx) -> None:
     orig_build = getattr(ctx, attr)  # bound method
     state = {"next": None}
 
-    def patched_build(to, data):
-        tx = orig_build(to, data)
+    def patched_build(to, data, **kw):
+        tx = orig_build(to, data, **kw)
         n = tx["nonce"]
         if state["next"] is not None and state["next"] > n:
             n = state["next"]
@@ -82,11 +82,11 @@ def _install_target_guard(ctx) -> None:
     attr = "build_transaction" if hasattr(ctx, "build_transaction") else "_build_transaction"
     orig_build = getattr(ctx, attr)
 
-    def guarded_build(to, data):
+    def guarded_build(to, data, **kw):
         problem = target_problem(to, bytes(ctx.web3.eth.get_code(to)) if to else b"")
         if problem:
             raise RuntimeError(problem)
-        return orig_build(to, data)
+        return orig_build(to, data, **kw)
 
     setattr(ctx, attr, guarded_build)
 
@@ -108,8 +108,8 @@ def _install_impersonated_send(ctx) -> None:
     w3.provider.make_request("anvil_impersonateAccount", [sender])
     w3.provider.make_request("anvil_setBalance", [sender, hex(10**20)])
 
-    def impersonated_send(to, data):
-        built = ctx.build_transaction(to, data)
+    def impersonated_send(to, data, *, nonce=None):
+        built = ctx.build_transaction(to, data, nonce=nonce)
         tx_hash = w3.eth.send_transaction({"from": sender, "to": to, "data": built["data"], "gas": built["gas"]})
         receipt = w3.eth.wait_for_transaction_receipt(tx_hash)
         return ctx._handle_receipt(tx_hash, receipt)
@@ -180,11 +180,9 @@ def open_session(cfg: StrategyConfig, context: DeployContext, broadcast: bool,
     if not ctx.web3.is_connected():
         raise RuntimeError(f"RPC not reachable: {rpc} (source={rpc_source})")
 
-    # Polygon (and other PoA-style chains) put more than 32 bytes in a block's extraData;
-    # web3 refuses to format such blocks without the PoA middleware.
-    if int(ctx.web3.eth.chain_id) in POA_CHAIN_IDS:
-        from web3.middleware import ExtraDataToPOAMiddleware
-        ctx.web3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
+    # ipor-fusion 4.4.0's Web3Context.from_url already injects ExtraDataToPOAMiddleware
+    # for every chain. Injecting it again (Polygon used to need this on 3.7.0) raises
+    # Web3ValueError: the onion refuses a second middleware with the same name.
 
     if broadcast and pk:
         _install_monotonic_nonce(ctx)
@@ -245,7 +243,7 @@ def open_session(cfg: StrategyConfig, context: DeployContext, broadcast: bool,
     if not chain_acknowledged:
         print(f"WARNING: chain_id mismatch (RPC={actual_chain}, cfg={cfg.chain_id})")
 
-    factory = FusionFactory(ctx, context.fusion_factory)
+    factory = FusionFactory(context.fusion_factory)
     if browser_signer:
         ctx._signer = Web3.to_checksum_address(browser_signer.queue.account)
     signer = ctx.signer or Web3.to_checksum_address(simulated_signer or "0x" + "00" * 20)

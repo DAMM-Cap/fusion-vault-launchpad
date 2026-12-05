@@ -32,9 +32,9 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
         print(f"[{NAME}] already done — skipping")
         return
     standard = [str(a) for a in deploy_ctx.standard_fuses()]
-    vault = PlasmaVault(session.ctx, instance["plasma_vault"])
+    vault = PlasmaVault(instance["plasma_vault"])
     try:
-        on_chain = {str(a) for a in vault.get_fuses().call()}
+        on_chain = {str(a) for a in vault.get_fuses().call(session.ctx)}
     except Exception as ex:  # dry-run against a not-yet-deployed preview address
         on_chain = _factory_injected(session, deploy_ctx)
         print(f"[{NAME}] vault not deployed yet (dry-run) — assuming the factory-injected standard fuses {sorted(on_chain)}")
@@ -54,10 +54,10 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
         return
     txs = []
     if to_add:
-        r = vault.add_fuses([session.ctx.web3.to_checksum_address(a) for a in to_add]).send()
+        r = vault.add_fuses([session.ctx.web3.to_checksum_address(a) for a in to_add]).send(session.ctx)
         txs.append(r["transactionHash"].hex()); print(f"[{NAME}] addFuses tx {txs[-1]}")
     if to_remove:
-        r = vault.remove_fuses([session.ctx.web3.to_checksum_address(a) for a in to_remove]).send()
+        r = vault.remove_fuses([session.ctx.web3.to_checksum_address(a) for a in to_remove]).send(session.ctx)
         txs.append(r["transactionHash"].hex()); print(f"[{NAME}] removeFuses tx {txs[-1]}")
     rec.executed = True
     rec.tx_hash = txs[-1] if txs else None

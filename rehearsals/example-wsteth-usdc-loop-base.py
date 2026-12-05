@@ -18,6 +18,7 @@ from ipor_fusion.fuses import (
     MorphoBorrowFuse,
     MorphoCollateralFuse,
     MorphoFlashLoanFuse,
+    UniversalTokenSwapperAbi,
     UniversalTokenSwapperFuse,
 )
 
@@ -51,13 +52,20 @@ def build_batches(env, stage: str) -> list[RehearsalBatch]:
     flash = MorphoFlashLoanFuse(env.fuse("MorphoFlashLoanFuse"))
     collateral = MorphoCollateralFuse(env.fuse("MorphoCollateralFuse"))
     borrow = MorphoBorrowFuse(env.fuse("MorphoBorrowFuse"))
-    swapper = UniversalTokenSwapperFuse(env.fuse("SwapFuseUniversalTokenSwapper"))
+    # The swapper this strategy resolves on Base (UNIVERSAL_TOKEN_SWAPPER market 12) is
+    # 0xdBc5f9962CE85749F1b3c51BA0473909229E3807, the only active fuse of its type there; its bytecode
+    # carries only the LEGACY enter selector 0x950ca9fa (FuseWhitelist and eth_getCode, 2026-12-04).
+    swapper = UniversalTokenSwapperFuse(env.fuse("SwapFuseUniversalTokenSwapper"), abi=UniversalTokenSwapperAbi.LEGACY)
     exercises = ["MorphoFlashLoanFuse", "SwapFuseUniversalTokenSwapper", "MorphoCollateralFuse", "MorphoBorrowFuse"]
 
     if stage == "open":
         # Size the loop from the rehearsal deposit, not from everything idle: a re-run on a used
         # fork vault would otherwise swap ever larger amounts through the same pools until the
         # swapper's oracle-vs-execution slippage check fails (UniversalTokenSwapperFuseSlippageFail).
+        # On a clean Base fork at block 66,484,500 that gap was 157.6 bps, inside the fuse's
+        # 2% cap, and the example's 100 bps NAV drift limit failed instead: 2.5x equity
+        # turns the same gap into 394.1 bps. A 1,000 USDC clip is 46.8 bps (still over the
+        # limit at 2.5x); a 100 USDC clip is 26.2 bps.
         idle = min(env.balance_of(usdc), env.deposit)
         flash_amount = int(idle * FLASH_TO_DEPOSIT)
         total_in = idle + flash_amount

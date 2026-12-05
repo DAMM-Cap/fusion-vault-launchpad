@@ -130,7 +130,7 @@ def run(cfg, deploy_ctx, session, instance_holder, state, broadcast):
 
     # Set the instance only after the clone is mined: a failed or unsigned send must not leave
     # preview addresses in state, or the next run would skip the clone and configure nothing.
-    receipt = session.factory.clone(**args).send()
+    receipt = session.factory.clone(**args).send(session.ctx)
     state.fusion_instance = addrs
     tx_hash = receipt["transactionHash"].hex()
     print(f"[{NAME}] tx {tx_hash} gas_used={receipt['gasUsed']}")

@@ -411,7 +411,7 @@ class CampaignRun:
                                 label_source=lambda: f"connect · grantRole(WHITELIST_ROLE) → {link.parent}")
             self.signer.step_started(CONNECT_STEP)
         action = rec.add(**_connect_action(link, parent, am))
-        access = AccessManager(session.ctx, am)
+        access = AccessManager(am)
         try:
             has, _ = session.ctx.web3.eth.contract(address=Web3.to_checksum_address(am), abi=[{
                 "name": "hasRole", "type": "function", "stateMutability": "view",
@@ -422,7 +422,7 @@ class CampaignRun:
                 print(f"[campaign] {link.parent} already holds WHITELIST_ROLE on {link.child}; nothing to send")
                 action.skipped, action.note = True, "already granted"
             else:
-                receipt = access.grant_role(WHITELIST_ROLE_ID, Web3.to_checksum_address(parent), 0).send()
+                receipt = access.grant_role(WHITELIST_ROLE_ID, Web3.to_checksum_address(parent), 0).send(session.ctx)
                 action.executed, action.tx_hash, action.gas_used = True, receipt["transactionHash"].hex(), int(receipt["gasUsed"])
                 print(f"[campaign]   tx {action.tx_hash}")
             self.link_state[link.id] = {"parent": parent, "child_access_manager": am, "tx_hash": action.tx_hash}
