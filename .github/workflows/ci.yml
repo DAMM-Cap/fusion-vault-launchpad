@@ -55,3 +55,5 @@ jobs:
           python -m deploy --help > /dev/null
           python tools/spec_lint.py strategies/example-usdc-aave-base.json
           python tools/spec_lint.py strategies/example-wsteth-usdc-loop-base.json
+      - name: Drive step code through the pinned SDK (no chain)
+        run: python tools/sdk_smoke.py

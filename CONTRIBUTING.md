@@ -17,9 +17,10 @@ Thank you. This repository moves real funds, so contributions are held to the sa
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 python -m pytest              # SDK-free; must stay green in CI (Python 3.13)
+python tools/sdk_smoke.py     # runs steps through the pinned SDK on an in-memory node; run it after any SDK pin change
 ```
 
-CI installs only the lightweight test deps and runs `pytest`, then validates every file under `strategies/` and `contexts/` against the schemas.
+CI runs `pytest`, then validates every file under `strategies/` and `contexts/` against the schemas. A second job (`import-smoke`) installs the runtime dependencies, imports every module, answers `--help`, lints the example specs and runs `tools/sdk_smoke.py`, which catches an SDK release that changes the wrapper API the steps call (imports alone do not).
 
 ## Common contributions
 
