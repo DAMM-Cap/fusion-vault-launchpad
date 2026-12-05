@@ -29,6 +29,7 @@ from deploy.fuse_resolver import apply_whitelist_resolution
 from deploy.address_book import check_context_addresses
 from deploy.browser_signer import load_plan
 from deploy.guards import live_broadcast_problems, warn_public_rpc
+from deploy.handoff import refuse_known_signer
 from deploy.sdk_session import open_session
 from deploy.chain_guards import resume_error, resume_problems
 from deploy.state import hash_config, load_state, save_state
@@ -332,6 +333,14 @@ def main(argv=None, *, shared_signer=None, signer_meta=None):
         if problems:
             sys.exit("Refusing to broadcast to a live chain:\n  - " + "\n  - ".join(problems))
 
+
+    # The signer is known once the session is open. Refuse a Mode A config that
+    # would hand the deployer a role, before whitelist resolution, the batch
+    # simulation, or step 01 send anything. A keyless dry-run has no signer and
+    # skips this; load-time rules already ran.
+    refusal = refuse_known_signer(cfg.raw, getattr(session, "signer", None))
+    if refusal:
+        sys.exit(refusal)
     # The FuseWhitelist decides which fuse address is current; ipor-abi supplies and cross-checks the rest.
     apply_whitelist_resolution(cfg.raw, deploy_ctx, session.ctx.web3)
     try:

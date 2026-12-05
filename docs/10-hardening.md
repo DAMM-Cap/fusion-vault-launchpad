@@ -23,22 +23,22 @@ The human acknowledges having read this page by setting `signoff.hardening_ack: 
 
 | Change | How | Status |
 |---|---|---|
-| Grant production roles to multisigs | edit `roles.grants[]`, re-run `--only-step 15 --broadcast …` (`11_roles`) | works today |
-| Add execution delays | `roles.execution_delay_seconds` and per-grant `execution_delay_seconds`; `11_roles` applies them | works today |
+| Grant production roles to multisigs | Mode B: edit `roles.grants[]`, re-run `--only-step 15 --broadcast …` (`11_roles`). Mode A: those grants are inside the handoff, so they go out with the renounce, not as a separate step | works today |
+| Add execution delays | `roles.execution_delay_seconds`, per-grant `execution_delay_seconds`, and (Mode A) `roles.minimal_execution_delays[]` floors. Mode B applies delays in `11_roles`. Mode A sets floors and grant delays in the handoff | works today |
 | Move fee recipients | `fees.recipients[]`, re-run `07_fees` | works today |
 | Set market limits | `market_limits[]` | works today |
 | Whitelist changes | `whitelist.initial_accounts[]`, re-run `10_whitelist` (add only) | works today; removal is manual |
 | Verify the result | `--verify-only` reads every role holder and delay back from the access manager | works today |
-| **Renounce the deployer's roles** | not a pipeline step yet; `OWNER_ROLE` renounce is the last hardening action and must come after the multisig confirmed it holds OWNER | manual (`app.ipor.io` or `cast send` on the access manager) |
+| **Renounce the deployer's roles** | Mode A (`vault.deployer_temporary_owner: true`): `13_mode_a_handoff` does it, `OWNER_ROLE` last, in the same transaction as the floors and the final grants. The step refuses to run unless `roles.grants` contains an `OWNER_ROLE` grant for `vault.initial_owner_override`, if any grant the handoff sends names the deployer (`WHITELIST_ROLE` is granted in step 10 and renounced here, so it may name the deployer), or if `GUARDIAN_ROLE` has a non-zero floor or grant delay. `--assign-alpha` does not work afterwards: ATOMIST was renounced, so a late alpha is granted by the new ATOMIST holder. Mode B: still manual — `OWNER_ROLE` renounce is the last hardening action and must come after the multisig confirmed it holds OWNER (`app.ipor.io` or `cast send` on the access manager) | Mode A: pipeline. Mode B: manual |
 | Revoke a role, remove a whitelisted account, open the whitelist, enable transfers | one-way or destructive; deliberately outside the pipeline | manual, owner-signed |
 
-Ownership model matters here. With `vault.deployer_temporary_owner: true` (Mode A) the deployer keeps a temporary `OWNER_ROLE` next to the appointed owner and can run the whole hardening list autonomously before renouncing. With Mode B every change is signed by the appointed owner.
+Ownership model matters here. With `vault.deployer_temporary_owner: true` (Mode A) the deployer keeps a temporary `OWNER_ROLE` next to the appointed owner, runs the configuration steps, and the last transaction hands the vault over. With Mode B every change is signed by the appointed owner, and the renounce stays a separate manual transaction.
 
 ## 3. The hardening walk
 
-1. Rehearse the hardened configuration on a fork first: copy the strategy, replace every EOA with the production address, set the delays, and run `--broadcast --rehearse` against anvil. The rehearsal's role step and `--verify-only` prove the grants; the deposit and withdrawal prove the whitelist still admits the intended depositors.
-2. Apply the same edits to the live strategy file and re-run the affected steps with `--only-step` on the live chain, after the human's "yes" for each run.
-3. Confirm every role holder with `--verify-only`, then hand the human the exact renounce transaction for the deployer's roles. The human, or the multisig, sends it.
+1. Rehearse the hardened configuration on a fork first: copy the strategy, replace every EOA with the production address, set the delays and (Mode A) the floors, and run `--broadcast --rehearse` against anvil. The handoff log, or `--verify-only`, proves the grants and the delays; the deposit and withdrawal prove the whitelist still admits the intended depositors.
+2. Apply the same edits to the live strategy file and re-run the affected steps with `--only-step` on the live chain, after the human's "yes" for each run. In Mode A the handoff is `--only-step 17` and it is the last transaction: it will not send if the appointed owner has no `OWNER_ROLE` grant.
+3. Confirm every role holder with `--verify-only`. Mode A: the deployer's roles are already gone; confirm the handoff transaction and that the deployer holds nothing. Mode B: hand the human the exact renounce transaction for the deployer's roles. The human, or the multisig, sends it.
 4. Record the final role table in the `.md` spec and set `meta.status` to `SHIPPED`.
 
 ## 4. Before the vault is shown to anyone

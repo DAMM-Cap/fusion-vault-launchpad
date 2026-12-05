@@ -94,7 +94,7 @@ docs/              the manual
 
 ## Scope
 
-This repository covers **creating, configuring, verifying and rehearsing** a vault, and it helps the agent **harden** it for production ([`docs/10-hardening.md`](./docs/10-hardening.md): role handover to multisigs, execution delays, fee recipients, market limits; the deployer's renounce and the one-way switches stay manual). Operating the strategy day to day (the "Alpha" that moves funds) and monitoring are outside its scope; pointers are in [`docs/07-resources.md`](./docs/07-resources.md).
+This repository covers **creating, configuring, verifying and rehearsing** a vault, and it helps the agent **harden** it for production ([`docs/10-hardening.md`](./docs/10-hardening.md): role handover to multisigs, execution delays, fee recipients, market limits; in Mode A the deployer's renounce is the last pipeline transaction, in Mode B it stays manual, and the one-way switches stay manual either way). Operating the strategy day to day (the "Alpha" that moves funds) and monitoring are outside its scope; pointers are in [`docs/07-resources.md`](./docs/07-resources.md).
 
 Agent tools read `AGENTS.md` directly; `CLAUDE.md` and `GEMINI.md` exist for the two tools that look for their own file name, and both say one thing: read `AGENTS.md`.
 

@@ -83,7 +83,7 @@ intent ──► strategies/<name>.md ──► strategies/<name>.json ──►
 | Clean state | delete `.deploy-state/<name>.json` (fork addresses) or pass `--force-restart` on the live run | — | no |
 | Live | `python -m deploy … --broadcast --i-understand-this-is-live` with real `RPC_URL` and funded key | live vault, state file | **yes** |
 | Live, wallet-signed | same with `--signer browser` (or `make sign`): the human signs each transaction on the local page in their wallet | live vault, state file | **yes**, and ask whether they want the page (section 3) |
-| Alpha roles, later | once the alpha (bot) exists: `python -m deploy <spec> --broadcast --signer browser --assign-alpha` (`make assign-alpha`); the base run defers ALPHA and the balance/rewards updater roles | role grants on the deployed vault | **yes** |
+| Alpha roles, later | once the alpha (bot) exists: `python -m deploy <spec> --broadcast --signer browser --assign-alpha` (`make assign-alpha`); the base run defers ALPHA and the balance/rewards updater roles. Mode A: refused — the handoff renounces ATOMIST, so those grants must already be in `roles.grants` | role grants on the deployed vault | **yes** |
 | Several connected vaults | write a campaign file (`docs/04-deploy.md` §5c), dry-run it with `python -m deploy.campaign <file>`, then `--broadcast --signer browser` (or `make sign-set`): one page, children first, connections signed after each parent | every vault's state file, `.deploy-state/<name>.campaign.json` | **yes**, for the whole set |
 | Verify | `python -m deploy … --verify-only` | report | no |
 | Harden | `docs/10-hardening.md`: edit roles/delays/fees/limits, re-run the affected steps, verify | hardened vault | **yes**, per run |

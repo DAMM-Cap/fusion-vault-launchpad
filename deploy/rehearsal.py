@@ -1,9 +1,11 @@
 """Rehearsal stage — use the vault on a local fork and prove it works.
 
 Runs after a `--broadcast` against anvil (or on demand with `--rehearse-only`),
-never against a live chain: it impersonates a token holder to fund the deployer,
-grants the deployer the rehearsal roles it lacks (ALPHA, WHITELIST, balance
-updater), deposits, executes every batch the strategy's rehearsal script builds,
+never against a live chain: it impersonates a token holder to fund the deployer
+and grants the rehearsal roles the deployer lacks (ALPHA, WHITELIST, balance
+updater). After a Mode A handoff the deployer no longer holds ATOMIST, so those
+grants are signed by the appointed holder in ``roles.grants``. It then deposits,
+executes every batch the strategy's rehearsal script builds,
 checks the accounting after each one, and withdraws through the configured path
 (instant, or request → release → withdraw for a scheduled vault).
 
@@ -18,7 +20,7 @@ import json
 import time
 from pathlib import Path
 
-from eth_abi import decode as abi_decode
+from eth_abi import decode as abi_decode, encode as abi_encode
 from eth_utils import function_signature_to_4byte_selector
 from web3 import Web3
 
@@ -47,6 +49,84 @@ REHEARSAL_ROLES = ("ALPHA_ROLE", "WHITELIST_ROLE", "UPDATE_MARKETS_BALANCES_ROLE
 
 class RehearsalError(RuntimeError):
     pass
+
+GET_ROLE_ADMIN = function_signature_to_4byte_selector("getRoleAdmin(uint64)")
+HAS_ROLE = function_signature_to_4byte_selector("hasRole(uint64,address)")
+
+
+def _role_admin_id(w3, am_address: str, role_id: int) -> int:
+    raw = w3.eth.call({"to": am_address, "data": GET_ROLE_ADMIN + abi_encode(["uint64"], [role_id])})
+    (admin,) = abi_decode(["uint64"], raw)
+    return int(admin)
+
+
+def _execution_delay(w3, am_address: str, role_id: int, account: str) -> int:
+    raw = w3.eth.call({
+        "to": am_address,
+        "data": HAS_ROLE + abi_encode(["uint64", "address"], [role_id, account]),
+    })
+    member, delay = abi_decode(["bool", "uint32"], raw)
+    if not member:
+        raise RehearsalError(f"{account} does not hold role {role_id} on {am_address}")
+    return int(delay)
+
+
+def _appointed_admin(cfg, w3, am_address: str, admin_id: int) -> str:
+    """The ``roles.grants`` account that holds ``admin_id`` after a Mode A handoff."""
+    named: list[str] = []
+    for grant in cfg.raw.get("roles", {}).get("grants", []):
+        role = grant.get("role")
+        account = grant.get("account")
+        if not isinstance(role, str) or not isinstance(account, str):
+            continue
+        try:
+            rid = resolve_role_id(role)
+        except KeyError:
+            continue
+        if rid != admin_id:
+            continue
+        account = Web3.to_checksum_address(account)
+        named.append(f"{role}:{account}")
+        if has_role_raw(w3, am_address, admin_id, account):
+            return account
+    raise RehearsalError(
+        f"rehearsal needs role {admin_id} to grant roles, and the deployer no longer holds it. "
+        f"roles.grants names {named or 'nobody'} for that role, and none of them hold it on the vault. "
+        "The handoff renounces the deployer; name the account that holds the admin role."
+    )
+
+
+def grant_rehearsal_roles(cfg, session, access, w3, am_address: str, deployer: str) -> list[str]:
+    """Grant the fork-only roles the rehearsal needs, and return the ones just granted.
+
+    Mode B: the deployer still holds the admin role, so the grant is the
+    deployer's own transaction. Mode A: the handoff already renounced that
+    role, so the grant is signed by the appointed holder in ``roles.grants``.
+    A holder whose role has an execution delay schedules the grant, waits out
+    the delay, and then sends it. An immediate ``grantRole`` from a delayed
+    holder reverts ``AccessManagerNotScheduled``.
+    """
+    granted: list[str] = []
+    for role in REHEARSAL_ROLES:
+        rid = resolve_role_id(role)
+        if has_role_raw(w3, am_address, rid, deployer):
+            continue
+        admin_id = _role_admin_id(w3, am_address, rid)
+        call = access.grant_role(rid, deployer, 0)
+        if has_role_raw(w3, am_address, admin_id, deployer):
+            call.send(session.ctx)
+        else:
+            holder = _appointed_admin(cfg, w3, am_address, admin_id)
+            delay = _execution_delay(w3, am_address, admin_id, holder)
+            if delay > 0:
+                scheduled = access.schedule(am_address, call.data, 0)
+                _impersonated_send(w3, holder, am_address, scheduled.data)
+                _advance_time(w3, delay + 1)
+            _impersonated_send(w3, holder, am_address, call.data)
+        if not wait_for_member(w3, am_address, rid, deployer, timeout_s=10, poll_interval_s=0.2):
+            raise RehearsalError(f"rehearsal grant of {role} to {deployer} was not visible after send")
+        granted.append(role)
+    return granted
 
 
 # --- fork plumbing -------------------------------------------------------------------
@@ -183,14 +263,10 @@ def rehearse(cfg, deploy_ctx, session, instance, state_path: Path) -> dict:
     am_address = Web3.to_checksum_address(instance["access_manager"])
     markets = {bf["market"]: deploy_ctx.market_id(bf["market"]) for bf in cfg.raw["balance_fuses"]}
 
-    # 1. roles the deployer needs only for the rehearsal (fork-only; recorded, never on a live chain)
-    granted = []
-    for role in REHEARSAL_ROLES:
-        rid = resolve_role_id(role)
-        if not has_role_raw(w3, am_address, rid, deployer):
-            access.grant_role(rid, deployer, 0).send(session.ctx)
-            wait_for_member(w3, am_address, rid, deployer, timeout_s=10, poll_interval_s=0.2)
-            granted.append(role)
+    # 1. roles the deployer needs only for the rehearsal (fork-only; recorded, never on a live chain).
+    #    After a Mode A handoff the deployer no longer holds ATOMIST, so the grant is signed by the
+    #    appointed holder. Mode B is unchanged: the deployer still holds the admin role.
+    granted = grant_rehearsal_roles(cfg, session, access, w3, am_address, deployer)
     _ok(f"deployer {deployer} holds rehearsal roles (granted now: {granted or 'none'})")
 
     # 1b. fork preparation: third-party state the strategy depends on but does not own (a market
