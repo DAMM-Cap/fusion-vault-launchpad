@@ -16,11 +16,11 @@ Thank you. This repository moves real funds, so contributions are held to the sa
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
-python -m pytest              # SDK-free; must stay green in CI (Python 3.13)
+python -m pytest              # SDK-free; run locally before a PR (CI uses Python 3.13)
 python tools/sdk_smoke.py     # runs steps through the pinned SDK on an in-memory node; run it after any SDK pin change
 ```
 
-CI runs `pytest`, then validates every file under `strategies/` and `contexts/` against the schemas. A second job (`import-smoke`) installs the runtime dependencies, imports every module, answers `--help`, lints the example specs and runs `tools/sdk_smoke.py`, which catches an SDK release that changes the wrapper API the steps call (imports alone do not).
+The daily `main` run, and a manual dispatch of the same workflow, runs `pytest`, then validates every file under `strategies/` and `contexts/` against the schemas. A second job (`import-smoke`) installs the runtime dependencies, imports every module, answers `--help`, lints the example specs and runs `tools/sdk_smoke.py`, which catches an SDK release that changes the wrapper API the steps call (imports alone do not). Pull requests do not trigger that workflow; run the same commands locally and record them in the PR body.
 
 ## Common contributions
 
@@ -58,9 +58,14 @@ A strategy that declares functional fuses needs `rehearsals/<name>.py` exposing 
 ## Pull requests
 
 - One concern per PR.
-- Tests for every pure change; a fork rehearsal log (or `--verify-only` output) for every step or encoder change.
+- **Verify the PR locally.** CI does not run on push or pull request. Before opening, run `python -m pytest`, and `python tools/sdk_smoke.py` when the SDK pin or a step wrapper changes. A fork rehearsal log (or `--verify-only` output) is still required for every step or encoder change.
+- **Record the local commands and their results in the PR body.** Merging does not wait on CI.
+- **A Dependabot or `ipor-fusion` pin-bump PR has no CI.** The reviewer runs `python -m pytest` and `python tools/sdk_smoke.py` locally before merging.
+- Tests for every pure change.
 - Update the docs page that describes what you touched.
 - Do not commit anything under `.deploy-state/`, `.env`, or a real client's strategy files without their consent.
+
+CI on this fork runs on `main` once a day at 06:15 UTC, and when someone dispatches the `ci` workflow by hand. The scheduled run checks out `main`. A red daily run gets its own fix PR. GitHub disables scheduled workflows in a public repository after 60 days with no activity; re-enable `ci` from the Actions tab (open the workflow, then Enable workflow). This schedule is a DAMM-only divergence from upstream: do not offer it upstream, and keep that commit on top when rebasing onto IPOR-Labs.
 
 ## Reporting a problem
 
