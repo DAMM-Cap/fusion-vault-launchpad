@@ -288,6 +288,56 @@ def test_receipt_timeout_is_outcome_unknown_not_a_revert(mainnet_fork, monkeypat
     assert not state.has_step("01_clone")
 
 
+def test_browser_style_timeout_is_outcome_unknown_even_after_posting(mainnet_fork, monkeypatch):
+    """Mirrors deploy/browser_signer.browser_send: the send posts the clone and then
+    waits for the receipt itself, so a timeout raises web3's raw TimeExhausted (no SDK
+    TransactionTimeout wrapper). The posted clone may land, so it is outcome-unknown and
+    nothing is recorded — the tx hash in the exception must never be read as revert data."""
+    from web3.exceptions import TimeExhausted
+
+    session = _session(mainnet_fork)
+    w3 = session.ctx.web3
+    expected = _applied_expectation(session)
+    # A fresh, unpatched web3: the session's web3 has a monotonic-nonce guard whose
+    # count can run ahead of the chain, which would queue the manual post instead of
+    # mining it. Read the true chain nonce and the receipt through this one.
+    raw_w3 = Web3(Web3.HTTPProvider(mainnet_fork.url))
+    posted: list[str] = []
+
+    def _browser_send(to, data, *, nonce=None):
+        # Sign and post through the fresh web3: the session web3's target guard
+        # intercepts a raw post, and its nonce guard can queue it. This mirrors
+        # browser_send, which posts and then waits for the receipt itself.
+        built = session.ctx.build_transaction(
+            to, data, nonce=raw_w3.eth.get_transaction_count(session.signer)
+        )
+        signed = raw_w3.eth.account.sign_transaction(built, session.ctx._private_key)
+        raw_w3.eth.send_raw_transaction(signed.raw_transaction)
+        tx_hash = signed.hash.hex()
+        if not tx_hash.startswith("0x"):
+            tx_hash = "0x" + tx_hash
+        posted.append(tx_hash)
+        raise TimeExhausted(f"Transaction {tx_hash} is not in the chain after 600 seconds")
+
+    monkeypatch.setattr(session.ctx, "send", _browser_send)
+    from deploy.state import DeployState
+
+    state = DeployState(config_hash="browser-timeout")
+    with pytest.raises(RuntimeError, match="outcome is unknown") as caught:
+        _run(session, expected, state)
+    message = str(caught.value)
+    assert posted[0] in message
+    assert "would revert" not in message
+    assert "reverted" not in message
+    assert "not recorded" not in message
+    assert "before rerunning" in message
+    # The clone was actually posted and mined on the fork, yet nothing is recorded,
+    # because a raw TimeExhausted means the outcome is unknown, not a revert.
+    assert raw_w3.eth.wait_for_transaction_receipt(posted[0], timeout=30)["status"] == 1
+    assert state.fusion_instance is None
+    assert not state.has_step("01_clone")
+
+
 def test_receipt_address_mismatch_records_mined_and_fails_loudly(mainnet_fork, monkeypatch):
     """When the mined receipt holds different addresses than the preview, the step
     records the mined addresses (the vault exists) and then fails loudly."""

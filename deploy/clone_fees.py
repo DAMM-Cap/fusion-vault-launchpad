@@ -249,7 +249,15 @@ def describe_dao_fee_mismatch(data: bytes) -> str | None:
     )
 
 
-_OUTCOME_UNKNOWN_NAMES = frozenset({"TransactionOutcomeUnknown", "TransactionTimeout"})
+# A sent transaction whose outcome is unknown. `TransactionTimeout` and
+# `TransactionOutcomeUnknown` are the SDK's wrappers; `TimeExhausted` is web3's raw
+# receipt-wait timeout, which the browser signer's `browser_send` lets bubble out
+# unwrapped (deploy/browser_signer.py) and which `TransactionTimeout` itself inherits.
+# Classifying by type keeps a tx hash inside such an exception's message from being
+# read as revert data and a timed-out clone from being mislabelled "would revert".
+_OUTCOME_UNKNOWN_NAMES = frozenset(
+    {"TransactionOutcomeUnknown", "TransactionTimeout", "TimeExhausted"}
+)
 _INSTANCE_ADDRESS_FIELDS = (
     "plasma_vault",
     "access_manager",
@@ -285,13 +293,14 @@ def _tx_hash_of(exc: BaseException) -> str | None:
 
 
 def outcome_unknown_message(exc: BaseException) -> str:
-    """A sent clone whose receipt never confirmed: never call it reverted."""
+    """A sent clone whose receipt never confirmed: never call it reverted. The raw
+    exception (tx hash included, provider URLs redacted) is shown for the lookup."""
     tx_hash = _tx_hash_of(exc)
-    where = f"tx_hash {tx_hash}" if tx_hash else "the signer's nonce"
+    where = f"tx_hash {tx_hash} (or the signer's nonce)" if tx_hash else "the signer's nonce"
     return (
         "FusionFactory.cloneWithExpectedFees was sent but its outcome is unknown "
         f"({redact_urls(str(exc))}). The transaction may still land; look up {where} "
-        "(or the signer's nonce) before rerunning, so a resend cannot double-clone."
+        "before rerunning, so a resend cannot double-clone."
     )
 
 

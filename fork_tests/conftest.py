@@ -63,12 +63,16 @@ class AnvilFork:
 
 
 def pytest_collection_modifyitems(config, items):
-    """Skip every fork test unless RUN_FORK_TESTS=1, so the default run stays off-chain."""
+    """Skip only the tests under fork_tests/ unless RUN_FORK_TESTS=1. A conftest
+    hook sees the whole session's items, so a run that collects the unit suite
+    alongside these (``pytest .``) must not have its real tests silently skipped."""
     if os.environ.get("RUN_FORK_TESTS") == "1":
         return
+    here = Path(__file__).parent
     skip = pytest.mark.skip(reason="set RUN_FORK_TESTS=1 to clone against an anvil fork")
     for item in items:
-        item.add_marker(skip)
+        if here in Path(str(item.fspath)).parents:
+            item.add_marker(skip)
 
 
 def _free_port() -> int:

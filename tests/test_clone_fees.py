@@ -216,6 +216,27 @@ def test_outcome_unknown_is_not_called_a_revert():
     assert "DaoFeePackageMismatch" not in message
 
 
+def test_raw_web3_timeout_is_outcome_unknown_not_a_revert():
+    """The browser signer's browser_send waits for the receipt itself and lets web3's
+    raw TimeExhausted bubble out unwrapped (no SDK TransactionTimeout). Its message
+    carries the tx hash, which must not be read as revert data: a timed-out clone may
+    still land, so it is outcome-unknown, never "would revert, not sent"."""
+    from web3.exceptions import TimeExhausted
+
+    tx_hash = "0x" + "ab" * 32
+    exc = TimeExhausted(f"Transaction {tx_hash} is not in the chain after 600 seconds")
+    message = clone_with_expected_fees_failure(exc, sent=True)
+    assert message is not None
+    assert "outcome is unknown" in message
+    assert tx_hash in message
+    assert "before rerunning" in message
+    assert "would revert" not in message
+    assert "reverted" not in message
+    assert "not recorded" not in message
+    assert "Nothing was sent." not in message
+    assert "DaoFeePackageMismatch" not in message
+
+
 def test_gas_estimate_revert_would_revert_and_was_not_sent():
     from web3.exceptions import ContractLogicError
 
