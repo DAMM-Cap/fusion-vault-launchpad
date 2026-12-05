@@ -1,9 +1,14 @@
 """Mainnet-fork rehearsal of UniversalTokenSwapperWithVerificationFuse.enter.
 
-Not part of the default suite (CI has no archive RPC). Run:
+Not part of the default unit run. From the repo root, with an archive Ethereum
+RPC in the environment (never commit the URL):
 
-    VERIFICATION_SWAPPER_FORK=1 ETH_RPC_URL=<mainnet archive rpc> \\
-        python -m pytest tests/test_verification_swapper_fork.py -s
+    RUN_FORK_TESTS=1 ETH_RPC_URL=<mainnet archive RPC> \
+        .venv/bin/python -m pytest fork_tests/test_verification_swapper_fork.py -q
+
+The fork is the shared anvil in fork_tests/conftest.py (tip of ETH_RPC_URL,
+chain 1, the chain and block this rehearsal already forks). Nothing is
+broadcast to mainnet.
 
 What it proves, against a vault cloned from the production factory on an
 anvil fork of mainnet:
@@ -20,23 +25,14 @@ anvil fork of mainnet:
 from __future__ import annotations
 
 import json
-import os
-import socket
 import subprocess
 import tempfile
-import time
-import urllib.request
 from pathlib import Path
 
 import pytest
 from eth_abi import decode, encode
 from eth_utils import function_signature_to_4byte_selector as sel
 from web3 import Web3
-
-pytestmark = pytest.mark.skipif(
-    os.environ.get("VERIFICATION_SWAPPER_FORK") != "1",
-    reason="set VERIFICATION_SWAPPER_FORK=1 and ETH_RPC_URL to rehearse on a mainnet anvil fork",
-)
 
 ROOT = Path(__file__).resolve().parent.parent
 # Anvil default account #0. Public test key, fork only.
@@ -101,46 +97,9 @@ contract HalfOutput {
 """
 
 
-def _require_env() -> str:
-    rpc = os.environ.get("ETH_RPC_URL", "").strip()
-    if not rpc:
-        pytest.fail("VERIFICATION_SWAPPER_FORK=1 but ETH_RPC_URL is unset")
-    return rpc
-
-
-def _anvil() -> str:
-    for candidate in (os.environ.get("ANVIL"), str(Path.home() / ".foundry/bin/anvil"), "anvil"):
-        if candidate and Path(candidate).exists():
-            return candidate
-    found = shutil_which("anvil")
-    if found:
-        return found
-    pytest.fail("anvil is not on PATH (install Foundry, or set ANVIL)")
-
-
 def shutil_which(name: str) -> str | None:
     import shutil
     return shutil.which(name)
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def _wait_rpc(url: str, timeout_s: float = 60) -> None:
-    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_chainId", "params": []}).encode()
-    end = time.time() + timeout_s
-    while time.time() < end:
-        try:
-            urllib.request.urlopen(
-                urllib.request.Request(url, body, {"content-type": "application/json"}), timeout=3
-            ).read()
-            return
-        except Exception:
-            time.sleep(0.3)
-    raise RuntimeError(f"anvil fork at {url} did not start")
 
 
 def _call(w3, to: str, signature: str, args: list | None = None, output: list[str] | None = None):
@@ -192,28 +151,16 @@ def _revert_bytes(exc: BaseException) -> bytes:
     return text.encode()
 
 
-@pytest.fixture(scope="module")
-def fork():
-    rpc = _require_env()
-    port = _free_port()
-    url = f"http://127.0.0.1:{port}"
-    log_path = Path(tempfile.mkdtemp(prefix="vs-anvil-")) / "anvil.log"
-    log_file = log_path.open("w")
-    proc = subprocess.Popen(
-        [_anvil(), "--fork-url", rpc, "--port", str(port), "--gas-limit", "100000000", "--silent"],
-        stdout=log_file, stderr=subprocess.STDOUT,
-    )
-    try:
-        _wait_rpc(url)
-        w3 = Web3(Web3.HTTPProvider(url, request_kwargs={"timeout": 180}))
-        yield {"w3": w3, "url": url, "log": log_path}
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        log_file.close()
+@pytest.fixture
+def fork(anvil_fork):
+    """Tip of ETH_RPC_URL on chain 1, the chain and block this rehearsal already forks.
+
+    ``anvil_fork`` (fork_tests/conftest.py) owns the anvil process. No block is
+    passed, matching the previous launcher, which forked the tip.
+    """
+    launched = anvil_fork()
+    w3 = Web3(Web3.HTTPProvider(launched.url, request_kwargs={"timeout": 180}))
+    return {"w3": w3, "url": launched.url}
 
 
 def _configure(fork) -> dict:

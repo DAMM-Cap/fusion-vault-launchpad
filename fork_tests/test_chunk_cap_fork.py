@@ -6,7 +6,7 @@ Not part of the default unit run. From the repo root, with an archive Ethereum R
 environment (never commit the URL):
 
     RUN_FORK_TESTS=1 ETH_RPC_URL=<mainnet archive RPC> \
-        .venv/bin/python -m pytest fork_tests/test_chunk_cap.py -q
+        .venv/bin/python -m pytest fork_tests/test_chunk_cap_fork.py -q
 
 The fork is the shared anvil in fork_tests/conftest.py. Nothing is broadcast to mainnet.
 """
