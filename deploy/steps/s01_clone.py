@@ -20,6 +20,9 @@ from deploy.clone_fees import (
     encode_clone_with_expected_fees,
     eip1967_slot_int,
     implementation_from_slot,
+    instance_addrs,
+    receipt_mismatch,
+    receipt_mismatch_message,
     missing_selector_message,
     parse_expected_dao_fee_package,
     selector_check,
@@ -80,9 +83,10 @@ def _preview_clone(session, call, expected: ExpectedDaoFeePackage | None):
             "from": Web3.to_checksum_address(session.signer),
         })
     except Exception as exc:
-        raise RuntimeError(
-            f"[{NAME}] {clone_with_expected_fees_failure(exc, sent=False)}"
-        ) from exc
+        message = clone_with_expected_fees_failure(exc, sent=False)
+        if message is None:
+            raise
+        raise RuntimeError(f"[{NAME}] {message}") from exc
     if not raw:
         raise RuntimeError(f"[{NAME}] clone preview returned no data. Nothing was sent.")
     return session.factory.decode_clone_result(bytes(raw))
@@ -94,9 +98,10 @@ def _send_clone(session, call, expected: ExpectedDaoFeePackage | None):
     except Exception as exc:
         if expected is None:
             raise
-        raise RuntimeError(
-            f"[{NAME}] {clone_with_expected_fees_failure(exc, sent=True)}"
-        ) from exc
+        message = clone_with_expected_fees_failure(exc, sent=True)
+        if message is None:
+            raise
+        raise RuntimeError(f"[{NAME}] {message}") from exc
 
 
 def _owner_model_banner(cfg, deployer, appointed_owner, keep_deployer_owner):
@@ -222,12 +227,28 @@ def run(cfg, deploy_ctx, session, instance_holder, state, broadcast):
         state.fusion_instance = addrs
         return addrs
 
-    # Set the instance only after the clone is mined: a failed or unsigned send must not leave
-    # preview addresses in state, or the next run would skip the clone and configure nothing.
+    # The vault exists only once the clone is mined. Read the addresses the receipt
+    # actually created (not the preview) so a resume cannot re-clone, and fail loudly
+    # if the mined vault differs from the preview or its receipt cannot be decoded.
     receipt = _send_clone(session, call, expected)
-    state.fusion_instance = addrs
     tx_hash = receipt["transactionHash"].hex()
+    if not tx_hash.startswith("0x"):
+        tx_hash = "0x" + tx_hash
+    try:
+        mined = instance_addrs(session.factory.decode_clone_receipt(receipt))
+    except Exception as exc:
+        raise RuntimeError(
+            f"[{NAME}] clone landed (tx {tx_hash}) but its receipt could not be decoded "
+            f"({exc}). The vault may exist; look up the transaction before rerunning — "
+            "nothing was recorded."
+        ) from exc
+    mismatched = receipt_mismatch(addrs, mined)
+    state.fusion_instance = mined
     print(f"[{NAME}] tx {tx_hash} gas_used={receipt['gasUsed']}")
+    if mismatched:
+        print(f"[{NAME}] WARNING: mined addresses differ from the preview {mismatched}")
+    else:
+        print(f"[{NAME}] mined addresses match the preview")
     rec.executed = True
     rec.tx_hash = tx_hash
     rec.gas_used = int(receipt["gasUsed"])
@@ -241,12 +262,16 @@ def run(cfg, deploy_ctx, session, instance_holder, state, broadcast):
         "deployer_temporary_owner": keep_deployer_owner,
         "renounce_deployer_owner_at_hardening_end": keep_deployer_owner and appointed_owner != deployer,
     }
-    notes = {**addrs, "owner_model": owner_model}
+    notes = {**mined, "owner_model": owner_model}
     if expected is not None:
         notes["expected_dao_fee_package"] = {
             "management_fee": expected.management_fee,
             "performance_fee": expected.performance_fee,
             "fee_recipient": expected.fee_recipient,
         }
+    # Record the mined addresses before raising on a mismatch: the vault exists, so a
+    # resume must skip the clone, and a human reconciles the difference out of band.
     state.record(NAME, tx_hashes=[tx_hash], notes=notes)
-    return addrs
+    if mismatched:
+        raise RuntimeError(f"[{NAME}] {receipt_mismatch_message(mismatched, addrs, mined)}")
+    return mined

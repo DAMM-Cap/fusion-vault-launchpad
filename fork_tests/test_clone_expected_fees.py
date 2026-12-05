@@ -1,21 +1,17 @@
-"""Mainnet-fork proof that 01_clone pins fees through cloneWithExpectedFees.
+"""Mainnet-fork proof that 01_clone pins fees through cloneWithExpectedFees and
+classifies every send/receipt failure correctly.
 
 Not part of the default unit run. From the repo root, with an archive Ethereum
 RPC in the environment (never commit the URL):
 
-    RUN_FORK_TESTS=1 ETH_RPC_URL=<mainnet archive RPC> \\
+    RUN_FORK_TESTS=1 ETH_RPC_URL=<mainnet archive RPC> \
         .venv/bin/python -m pytest fork_tests/test_clone_expected_fees.py -q
 
-The fork is anvil. Nothing is broadcast to mainnet.
+The fork is anvil (see fork_tests/conftest.py). Nothing is broadcast to mainnet.
 """
 from __future__ import annotations
 
-import json
-import os
-import signal
-import socket
-import subprocess
-import time
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -24,105 +20,14 @@ from eth_abi import encode as abi_encode
 from eth_utils import function_signature_to_4byte_selector
 from web3 import Web3
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("RUN_FORK_TESTS") != "1",
-    reason="set RUN_FORK_TESTS=1 to clone against an anvil mainnet fork",
+from fork_tests.conftest import (
+    ANVIL_KEY,
+    FACTORY,
+    PACKAGE_1,
+    V10_BLOCK,
+    WETH,
+    AnvilFork,
 )
-
-ROOT = Path(__file__).resolve().parent.parent
-# Public anvil default account #0. The factory has no business-client package for it,
-# so a clone uses the global DAO packages.
-ANVIL_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
-WETH = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
-# Last block observed on the v10 implementation (read 2026-12-05): version() == 10
-# and selector 0xbd90823e is absent from 0xCDc4429CC74B0878c7Cb47685c01D21c8bAc0A1F.
-V10_BLOCK = 26_539_598
-# Global package 1 on the 2026-12-05 mainnet read. The success test still clones
-# whatever the factory applies for this sender; this pin fails if IPOR replaced it.
-PACKAGE_1 = (30, 200, "0xF6a9bd8F6DC537675D499Ac1CA14f2c55d8b5569")
-
-
-def _factory() -> str:
-    snap = json.loads((ROOT / "contexts/ipor-abi/mainnet-ethereum-fusion.json").read_text())
-    return Web3.to_checksum_address(snap["addresses"]["IporFusionFactoryProxy"])
-
-
-FACTORY = _factory()
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
-def _stop(proc: subprocess.Popen) -> None:
-    if proc.poll() is not None:
-        return
-    os.killpg(proc.pid, signal.SIGTERM)
-    try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-
-
-def _start_anvil(fork_url: str, block: int | None) -> tuple[subprocess.Popen, str]:
-    port = _free_port()
-    cmd = [
-        "anvil",
-        "--fork-url", fork_url,
-        "--port", str(port),
-        "--host", "127.0.0.1",
-        "--gas-limit", "30000000",
-    ]
-    if block is not None:
-        cmd.extend(["--fork-block-number", str(block)])
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    url = f"http://127.0.0.1:{port}"
-    deadline = time.time() + 120
-    last = "not started"
-    while time.time() < deadline:
-        if proc.poll() is not None:
-            raise RuntimeError(f"anvil exited {proc.returncode} before the fork was ready")
-        try:
-            w3 = Web3(Web3.HTTPProvider(url, request_kwargs={"timeout": 2}))
-            if w3.is_connected() and w3.eth.chain_id == 1:
-                return proc, url
-        except Exception as exc:
-            last = type(exc).__name__
-        time.sleep(0.25)
-    _stop(proc)
-    raise RuntimeError(f"anvil mainnet fork was not ready within 120s ({last})")
-
-
-def _fork_url() -> str:
-    url = os.environ.get("ETH_RPC_URL")
-    if not url:
-        pytest.skip("ETH_RPC_URL is required for the mainnet fork tests")
-    return url
-
-
-@pytest.fixture(scope="module")
-def mainnet_fork():
-    proc, url = _start_anvil(_fork_url(), None)
-    try:
-        yield url
-    finally:
-        _stop(proc)
-
-
-@pytest.fixture(scope="module")
-def v10_fork():
-    proc, url = _start_anvil(_fork_url(), V10_BLOCK)
-    try:
-        yield url
-    finally:
-        _stop(proc)
 
 
 def _call(w3, to: str, signature: str, arg_types: list[str] | None = None, args: list | None = None) -> bytes:
@@ -158,13 +63,13 @@ def _applied_package(w3, sender: str, index: int) -> dict:
     }
 
 
-def _session(rpc: str):
+def _session(fork: AnvilFork):
     from ipor_fusion.core.context import Web3Context
     from ipor_fusion.core.fusion_factory import FusionFactory
     from deploy.plan import RunRecorder
     from deploy.sdk_session import Session, _install_monotonic_nonce, _install_target_guard
 
-    ctx = Web3Context.from_url(rpc, private_key=ANVIL_KEY, gas_multiplier=1.25)
+    ctx = Web3Context.from_url(fork.url, private_key=ANVIL_KEY, gas_multiplier=1.25)
     _install_monotonic_nonce(ctx)
     _install_target_guard(ctx)
     signer = ctx.signer
@@ -173,7 +78,7 @@ def _session(rpc: str):
         ctx=ctx,
         factory=FusionFactory(FACTORY),
         signer=signer,
-        rpc_url=rpc,
+        rpc_url=fork.url,
         rpc_source="anvil fork",
         broadcast=True,
         recorder=RunRecorder(
@@ -210,27 +115,46 @@ def _cfg(expected: dict | None):
     )
 
 
-def _clone(session, expected: dict | None):
-    from deploy.state import DeployState
+def _run(session, expected: dict | None, state):
     from deploy.steps.s01_clone import run
 
+    return run(_cfg(expected), None, session, None, state, True)
+
+
+def _clone(session, expected: dict | None):
+    from deploy.state import DeployState
+
     state = DeployState(config_hash="fork")
-    addrs = run(_cfg(expected), None, session, None, state, True)
+    addrs = _run(session, expected, state)
     return addrs, state
+
+
+def _applied_expectation(session) -> dict:
+    applied = _applied_package(session.ctx.web3, session.signer, 1)
+    assert applied["is_custom"] is False
+    return {key: applied[key] for key in ("management_fee", "performance_fee", "fee_recipient")}
+
+
+def _mismatch_data() -> str:
+    from deploy.clone_fees import DAO_FEE_PACKAGE_MISMATCH_SELECTOR
+
+    payload = DAO_FEE_PACKAGE_MISMATCH_SELECTOR + abi_encode(
+        ["uint256", "(uint256,uint256,address)", "(uint256,uint256,address)"],
+        [1, (31, 200, PACKAGE_1[2]), (30, 200, PACKAGE_1[2])],
+    )
+    return "0x" + payload.hex()
 
 
 def test_expected_package_clones_and_pins_fees(mainnet_fork):
     session = _session(mainnet_fork)
     w3 = session.ctx.web3
     assert _uint(w3, FACTORY, "getFusionFactoryVersion()") == 11
-    applied = _applied_package(w3, session.signer, 1)
-    assert applied["is_custom"] is False
+    expected = _applied_expectation(session)
     assert (
-        applied["management_fee"],
-        applied["performance_fee"],
-        applied["fee_recipient"],
+        expected["management_fee"],
+        expected["performance_fee"],
+        expected["fee_recipient"],
     ) == PACKAGE_1
-    expected = {key: applied[key] for key in ("management_fee", "performance_fee", "fee_recipient")}
     addrs, state = _clone(session, expected)
 
     tx_hash = state.completed_steps[-1].tx_hashes[0]
@@ -255,6 +179,8 @@ def test_expected_package_clones_and_pins_fees(mainnet_fork):
     assert decoded["underlying_token"] == WETH
     assert decoded["owner"] == session.signer
 
+    # The recorded addresses come from the mined receipt, not the preview.
+    assert state.fusion_instance == addrs
     fee_manager = addrs["fee_manager"]
     assert _uint(w3, fee_manager, "getTotalManagementFee()") == 30
     assert _uint(w3, fee_manager, "getTotalPerformanceFee()") == 200
@@ -272,12 +198,12 @@ def test_fee_mismatch_reverts_and_sends_nothing(mainnet_fork):
         "fee_recipient": applied["fee_recipient"],
     }
     from deploy.state import DeployState
-    from deploy.steps.s01_clone import run
 
     state = DeployState(config_hash="mismatch")
     nonce = w3.eth.get_transaction_count(session.signer)
+    # The preview eth_call reverts before anything is signed, so nothing is sent.
     with pytest.raises(RuntimeError, match="DaoFeePackageMismatch") as caught:
-        run(_cfg(wrong), None, session, None, state, True)
+        _run(session, wrong, state)
     message = str(caught.value)
     assert "expected management=31" in message
     assert "on-chain management=30" in message
@@ -298,16 +224,120 @@ def test_omitted_expectation_uses_plain_clone(mainnet_fork):
     )
     assert session.recorder.actions[-1].function == "clone(...)"
     assert "expected_management_fee" not in session.recorder.actions[-1].args
+    assert state.fusion_instance == addrs
     assert _uint(w3, addrs["fee_manager"], "getTotalManagementFee()") == 30
     assert _address(w3, addrs["fee_manager"], "getIporDaoFeeRecipientAddress()") == PACKAGE_1[2]
 
 
-def test_factory_without_the_selector_fails_before_sending(v10_fork):
-    session = _session(v10_fork)
+def test_estimate_revert_in_send_is_would_revert_not_sent(mainnet_fork, monkeypatch):
+    """The preview passes but the gas estimate inside send() reverts (the package
+    changed between preview and inclusion): the step says the clone would revert and
+    was not sent, and no transaction is posted."""
+    from web3.exceptions import ContractLogicError
+
+    session = _session(mainnet_fork)
+    w3 = session.ctx.web3
+    expected = _applied_expectation(session)
+    nonce = w3.eth.get_transaction_count(session.signer)
+
+    def _raise(*_args, **_kwargs):
+        raise ContractLogicError("execution reverted", data=_mismatch_data())
+
+    monkeypatch.setattr(session.ctx, "_estimate_gas", _raise)
+    from deploy.state import DeployState
+
+    state = DeployState(config_hash="estimate-revert")
+    with pytest.raises(RuntimeError, match="would revert, not sent") as caught:
+        _run(session, expected, state)
+    message = str(caught.value)
+    assert "DaoFeePackageMismatch" in message
+    assert "not recorded" not in message
+    assert "Nothing was sent." not in message
+    assert w3.eth.get_transaction_count(session.signer) == nonce
+    assert state.fusion_instance is None
+    assert not state.has_step("01_clone")
+
+
+def test_receipt_timeout_is_outcome_unknown_not_a_revert(mainnet_fork, monkeypatch):
+    """A posted clone whose receipt wait times out is outcome-unknown: it may still
+    land, so it is never called reverted and nothing is recorded."""
+    from web3.exceptions import TimeExhausted
+
+    session = _session(mainnet_fork)
+    w3 = session.ctx.web3
+    expected = _applied_expectation(session)
+
+    def _timeout(tx_hash, *_args, **_kwargs):
+        raise TimeExhausted(f"receipt for {tx_hash} not found in time")
+
+    monkeypatch.setattr(w3.eth, "wait_for_transaction_receipt", _timeout)
+    from deploy.state import DeployState
+
+    state = DeployState(config_hash="outcome-unknown")
+    with pytest.raises(RuntimeError, match="outcome is unknown") as caught:
+        _run(session, expected, state)
+    message = str(caught.value)
+    assert "look up" in message
+    assert "before rerunning" in message
+    assert "reverted" not in message
+    assert "not recorded" not in message
+    assert "Nothing was sent." not in message
+    # The transaction was posted (its nonce was consumed), so the vault may exist;
+    # the step must not record it, since its outcome is unknown.
+    assert state.fusion_instance is None
+    assert not state.has_step("01_clone")
+
+
+def test_receipt_address_mismatch_records_mined_and_fails_loudly(mainnet_fork, monkeypatch):
+    """When the mined receipt holds different addresses than the preview, the step
+    records the mined addresses (the vault exists) and then fails loudly."""
+    session = _session(mainnet_fork)
+    different = Web3.to_checksum_address("0x" + "ab" * 20)
+    original = session.factory.decode_clone_receipt
+
+    def _tampered(receipt):
+        return dataclasses.replace(original(receipt), plasma_vault=different)
+
+    monkeypatch.setattr(session.factory, "decode_clone_receipt", _tampered)
+    expected = _applied_expectation(session)
+    from deploy.state import DeployState
+
+    state = DeployState(config_hash="receipt-mismatch")
+    with pytest.raises(RuntimeError, match="do not re-clone") as caught:
+        _run(session, expected, state)
+    assert "plasma_vault" in str(caught.value)
+    # The mined (tampered) address was recorded so a resume cannot re-clone.
+    assert state.has_step("01_clone")
+    assert state.fusion_instance is not None
+    assert state.fusion_instance["plasma_vault"] == different
+
+
+def test_receipt_undecodable_records_nothing(mainnet_fork, monkeypatch):
+    """A clone that lands but whose receipt cannot be decoded fails loudly and
+    records nothing: a human must look up the transaction before rerunning."""
+    session = _session(mainnet_fork)
+
+    def _undecodable(receipt):
+        raise ValueError("duplicate FusionInstanceCreated events")
+
+    monkeypatch.setattr(session.factory, "decode_clone_receipt", _undecodable)
+    expected = _applied_expectation(session)
+    from deploy.state import DeployState
+
+    state = DeployState(config_hash="receipt-undecodable")
+    with pytest.raises(RuntimeError, match="could not be decoded") as caught:
+        _run(session, expected, state)
+    assert "before rerunning" in str(caught.value)
+    assert state.fusion_instance is None
+    assert not state.has_step("01_clone")
+
+
+def test_factory_without_the_selector_fails_before_sending(anvil_fork):
+    fork = anvil_fork(block=V10_BLOCK)
+    session = _session(fork)
     w3 = session.ctx.web3
     assert _uint(w3, FACTORY, "getFusionFactoryVersion()") == 10
     from deploy.state import DeployState
-    from deploy.steps.s01_clone import run
 
     state = DeployState(config_hash="v10")
     nonce = w3.eth.get_transaction_count(session.signer)
@@ -317,7 +347,7 @@ def test_factory_without_the_selector_fails_before_sending(v10_fork):
         "fee_recipient": PACKAGE_1[2],
     }
     with pytest.raises(RuntimeError, match="does not expose cloneWithExpectedFees") as caught:
-        run(_cfg(expected), None, session, None, state, True)
+        _run(session, expected, state)
     message = str(caught.value)
     assert "bd90823e" in message
     assert "Nothing was sent." in message

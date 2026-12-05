@@ -249,18 +249,121 @@ def describe_dao_fee_mismatch(data: bytes) -> str | None:
     )
 
 
-def clone_with_expected_fees_failure(exc: BaseException, *, sent: bool) -> str:
-    """Operator-facing text for a preview or send that reverted."""
+_OUTCOME_UNKNOWN_NAMES = frozenset({"TransactionOutcomeUnknown", "TransactionTimeout"})
+_INSTANCE_ADDRESS_FIELDS = (
+    "plasma_vault",
+    "access_manager",
+    "fee_manager",
+    "rewards_manager",
+    "withdraw_manager",
+    "context_manager",
+    "price_manager",
+    "initial_owner",
+)
+
+
+def _exc_class_names(exc: BaseException) -> frozenset[str]:
+    return frozenset(cls.__name__ for cls in type(exc).__mro__)
+
+
+def is_outcome_unknown(exc: BaseException) -> bool:
+    """A sent transaction whose fate is unknown (the post or the receipt wait
+    failed): it may still land, so it must never be called a revert or a no-send."""
+    return not _OUTCOME_UNKNOWN_NAMES.isdisjoint(_exc_class_names(exc))
+
+
+def is_landed_revert(exc: BaseException) -> bool:
+    """A transaction that landed and reverted (the SDK's `TransactionError`),
+    kept apart from an outcome-unknown post that merely shares a base."""
+    names = _exc_class_names(exc)
+    return "TransactionError" in names and _OUTCOME_UNKNOWN_NAMES.isdisjoint(names)
+
+
+def _tx_hash_of(exc: BaseException) -> str | None:
+    tx_hash = getattr(exc, "tx_hash", None)
+    return str(tx_hash) if tx_hash else None
+
+
+def outcome_unknown_message(exc: BaseException) -> str:
+    """A sent clone whose receipt never confirmed: never call it reverted."""
+    tx_hash = _tx_hash_of(exc)
+    where = f"tx_hash {tx_hash}" if tx_hash else "the signer's nonce"
+    return (
+        "FusionFactory.cloneWithExpectedFees was sent but its outcome is unknown "
+        f"({redact_urls(str(exc))}). The transaction may still land; look up {where} "
+        "(or the signer's nonce) before rerunning, so a resend cannot double-clone."
+    )
+
+
+def landed_revert_message(exc: BaseException) -> str:
+    """A clone that landed on chain and reverted. The vault was not created."""
+    tx_hash = _tx_hash_of(exc)
     payload = revert_payload(exc)
     detail = describe_dao_fee_mismatch(payload) if payload is not None else None
     if detail is None:
+        reason = getattr(exc, "revert_reason", None)
+        shown = redact_urls(str(reason)) if reason else redact_urls(str(exc))
+        detail = f"FusionFactory.cloneWithExpectedFees reverted with {shown}."
+    where = f" (tx {tx_hash})" if tx_hash else ""
+    return f"{detail} The transaction reverted on chain{where}. State was not updated."
+
+
+def would_revert_message(exc: BaseException, *, sent: bool) -> str | None:
+    """A preview or a pre-send estimate that reverted; None if it carried no data."""
+    payload = revert_payload(exc)
+    if payload is None:
+        return None
+    detail = describe_dao_fee_mismatch(payload)
+    if detail is None:
         detail = f"FusionFactory.cloneWithExpectedFees reverted ({redact_urls(str(exc))})."
-    tail = (
-        "The transaction reverted and was not recorded."
-        if sent
-        else "Nothing was sent."
-    )
+    tail = "It would revert, not sent." if sent else "Nothing was sent."
     return f"{detail} {tail}"
+
+
+def clone_with_expected_fees_failure(exc: BaseException, *, sent: bool) -> str | None:
+    """Operator-facing text for a clone that failed, or None when the exception
+    carried no revert data and the caller should re-raise it unchanged.
+
+    Classified by type before any payload is read, so a timeout whose message
+    happens to contain a 32-byte hash is never mistaken for a fee mismatch:
+    an outcome-unknown post may still land (never "reverted"), a `TransactionError`
+    landed and reverted, and anything else with revert data would revert unsent."""
+    if is_outcome_unknown(exc):
+        return outcome_unknown_message(exc)
+    if is_landed_revert(exc):
+        return landed_revert_message(exc)
+    return would_revert_message(exc, sent=sent)
+
+
+def instance_addrs(instance: object) -> dict[str, str]:
+    """The eight addresses of a `FusionInstance` as checksummed strings."""
+    return {name: str(getattr(instance, name)) for name in _INSTANCE_ADDRESS_FIELDS}
+
+
+def receipt_mismatch(preview: Mapping[str, str], mined: Mapping[str, str]) -> list[str]:
+    """The address fields whose mined value differs from the previewed one."""
+    return [
+        name
+        for name in _INSTANCE_ADDRESS_FIELDS
+        if str(preview.get(name)) != str(mined.get(name))
+    ]
+
+
+def receipt_mismatch_message(
+    mismatched: list[str],
+    preview: Mapping[str, str],
+    mined: Mapping[str, str],
+) -> str:
+    """Loud text for a mined clone whose addresses differ from the preview."""
+    lines = "; ".join(
+        f"{name}: preview {preview.get(name)} -> mined {mined.get(name)}"
+        for name in mismatched
+    )
+    return (
+        "the mined clone receipt holds different addresses than the preview "
+        f"({lines}). The mined addresses were recorded and the vault exists; look up "
+        "the transaction and reconcile before rerunning — do not re-clone."
+    )
 
 
 def revert_payload(exc: BaseException) -> bytes | None:

@@ -11,6 +11,9 @@ from deploy.clone_fees import (
     clone_with_expected_fees_failure,
     decode_clone_with_expected_fees,
     describe_dao_fee_mismatch,
+    instance_addrs,
+    receipt_mismatch,
+    receipt_mismatch_message,
     encode_clone_with_expected_fees,
     implementation_from_slot,
     missing_selector_message,
@@ -171,17 +174,132 @@ def test_mismatch_payload_names_both_packages():
     assert "Nothing was sent." in message
     assert "not recorded" not in message
     sent = clone_with_expected_fees_failure(_Revert("0x" + payload.hex()), sent=True)
-    assert "not recorded" in sent
+    assert "would revert, not sent" in sent
     assert "Nothing was sent." not in sent
+    assert "not recorded" not in sent
 
 
 def test_failure_text_drops_provider_urls():
     class _Revert(Exception):
-        pass
+        def __init__(self, data: str):
+            super().__init__("execution reverted https://lb.example/rpc/1/secret-key extra")
+            self.data = data
 
     message = clone_with_expected_fees_failure(
-        _Revert("execution reverted https://lb.example/rpc/1/secret-key extra"),
+        _Revert("0x" + ("11" * 32)),
         sent=False,
     )
+    assert message is not None
     assert "secret-key" not in message
     assert "<rpc>" in message
+
+def test_outcome_unknown_is_not_called_a_revert():
+    from eth_typing import HexStr
+    from ipor_fusion.errors import TransactionTimeout
+    from ipor_fusion.types import TxHash
+    from web3.types import Nonce
+
+    tx_hash = "0x" + "ab" * 32
+    exc = TransactionTimeout(
+        f"timed out waiting for {tx_hash}",
+        TxHash(HexStr(tx_hash)),
+        Nonce(4),
+    )
+    message = clone_with_expected_fees_failure(exc, sent=True)
+    assert message is not None
+    assert tx_hash in message
+    assert "look up" in message
+    assert "before rerunning" in message
+    assert "reverted" not in message
+    assert "not recorded" not in message
+    assert "Nothing was sent." not in message
+    assert "DaoFeePackageMismatch" not in message
+
+
+def test_gas_estimate_revert_would_revert_and_was_not_sent():
+    from web3.exceptions import ContractLogicError
+
+    payload = DAO_FEE_PACKAGE_MISMATCH_SELECTOR + abi_encode(
+        ["uint256", "(uint256,uint256,address)", "(uint256,uint256,address)"],
+        [1, (31, 200, _RECIPIENT), (30, 200, _RECIPIENT)],
+    )
+    exc = ContractLogicError("execution reverted", data="0x" + payload.hex())
+    message = clone_with_expected_fees_failure(exc, sent=True)
+    assert message is not None
+    assert "would revert, not sent" in message
+    assert "DaoFeePackageMismatch" in message
+    assert "expected management=31" in message
+    assert "not recorded" not in message
+    assert "Nothing was sent." not in message
+
+
+def test_landed_transaction_error_names_the_hash():
+    from eth_typing import HexStr
+    from ipor_fusion.errors import TransactionError
+    from ipor_fusion.types import TxHash
+
+    payload = DAO_FEE_PACKAGE_MISMATCH_SELECTOR + abi_encode(
+        ["uint256", "(uint256,uint256,address)", "(uint256,uint256,address)"],
+        [1, (31, 200, _RECIPIENT), (30, 200, _RECIPIENT)],
+    )
+    tx_hash = "0x" + "cd" * 32
+    exc = TransactionError(
+        "execution reverted",
+        TxHash(HexStr(tx_hash)),
+        revert_reason="0x" + payload.hex(),
+    )
+    message = clone_with_expected_fees_failure(exc, sent=True)
+    assert message is not None
+    assert tx_hash in message
+    assert "reverted on chain" in message
+    assert "DaoFeePackageMismatch" in message
+    assert "State was not updated." in message
+    assert "not recorded" not in message
+    assert "would revert, not sent" not in message
+    assert "Nothing was sent." not in message
+
+
+def test_send_without_revert_data_is_not_wrapped_as_a_revert():
+    assert clone_with_expected_fees_failure(RuntimeError("node down"), sent=True) is None
+
+
+class _Instance:
+    """Stand-in for a FusionInstance: only the address fields matter here."""
+
+    def __init__(self, **addrs):
+        for name, value in addrs.items():
+            setattr(self, name, value)
+
+
+_PREVIEW_ADDRS = {
+    "plasma_vault": "0x1111111111111111111111111111111111111111",
+    "access_manager": "0x2222222222222222222222222222222222222222",
+    "fee_manager": "0x3333333333333333333333333333333333333333",
+    "rewards_manager": "0x4444444444444444444444444444444444444444",
+    "withdraw_manager": "0x5555555555555555555555555555555555555555",
+    "context_manager": "0x6666666666666666666666666666666666666666",
+    "price_manager": "0x7777777777777777777777777777777777777777",
+    "initial_owner": _OWNER,
+}
+
+
+def test_instance_addrs_reads_every_address_field():
+    addrs = instance_addrs(_Instance(**_PREVIEW_ADDRS))
+    assert addrs == _PREVIEW_ADDRS
+
+
+def test_receipt_mismatch_is_empty_when_preview_equals_mined():
+    assert receipt_mismatch(_PREVIEW_ADDRS, dict(_PREVIEW_ADDRS)) == []
+
+
+def test_receipt_mismatch_names_each_differing_field():
+    mined = dict(_PREVIEW_ADDRS)
+    mined["plasma_vault"] = "0x9999999999999999999999999999999999999999"
+    mined["fee_manager"] = "0x8888888888888888888888888888888888888888"
+    mismatched = receipt_mismatch(_PREVIEW_ADDRS, mined)
+    assert mismatched == ["plasma_vault", "fee_manager"]
+    message = receipt_mismatch_message(mismatched, _PREVIEW_ADDRS, mined)
+    assert "plasma_vault" in message
+    assert _PREVIEW_ADDRS["plasma_vault"] in message
+    assert mined["plasma_vault"] in message
+    assert "do not re-clone" in message
