@@ -13,6 +13,8 @@ Two guards, both pure (the caller passes the chain lookups in, so the unit suite
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from typing import Callable
 
 CLONE_STEP = "01_clone"
@@ -93,32 +95,79 @@ ROLE_NAMES = {0: "ADMIN", 1: "OWNER", 2: "GUARDIAN", 3: "TECH_PLASMA_VAULT", 4: 
               1000: "UPDATE_MARKETS_BALANCES", 1100: "UPDATE_REWARDS_BALANCE", 1200: "PRICE_ORACLE_MIDDLEWARE_MANAGER"}
 
 
-def role_holders(events: list[tuple[str, int, str]]) -> set[tuple[int, str]]:
-    """Replay RoleGranted / RoleRevoked events, in chain order, into the current (role, account) set.
-    Each event is ("granted" | "revoked", role_id, account)."""
-    held: set[tuple[int, str]] = set()
-    for kind, role, account in events:
-        key = (int(role), account.lower())
+
+@dataclass(frozen=True, slots=True)
+class RoleHolding:
+    """One current role membership, rebuilt from RoleGranted / RoleRevoked."""
+
+    role: int
+    account: str          # lowercase
+    execution_delay: int  # seconds, from the latest RoleGranted for this pair
+
+
+def role_table(events: list[tuple]) -> list[RoleHolding]:
+    """Replay role events in chain order into the current holdings, latest grant delay winning.
+
+    Each event is ``(kind, role, account)`` or ``(kind, role, account, delay)``.
+    ``kind`` is ``"granted"`` or ``"revoked"``. A 3-tuple grant (older callers) and
+    every revoke use delay 0; the revoke drops the holding. Sorted by (role, account).
+    """
+    held: dict[tuple[int, str], int] = {}
+    for event in events:
+        kind, role, account = event[0], int(event[1]), str(event[2]).lower()
+        delay = int(event[3]) if len(event) > 3 and event[3] is not None else 0
+        key = (role, account)
         if kind == "granted":
-            held.add(key)
+            held[key] = delay
         else:
-            held.discard(key)
-    return held
+            held.pop(key, None)
+    return [RoleHolding(role, account, delay) for (role, account), delay in sorted(held.items())]
 
 
-def permission_problems(held: set[tuple[int, str]], spec_accounts: set[str], system_contracts: set[str]) -> tuple[list[str], list[str]]:
-    """(fails, notes). Every role holder must be an account the spec names (roles.grants, the
-    deployer), one of the vault's own contracts, or the IPOR DAO in its DAO role. WHITELIST holders
-    (depositors) are listed, not failed. Anything else is a leftover permission."""
-    spec = {a.lower() for a in spec_accounts}
+def describe_role(role: int) -> str:
+    return ROLE_NAMES.get(role, str(role))
+
+
+def format_role_table(holdings: list[RoleHolding]) -> str:
+    """Every current holder and the execution delay from their latest RoleGranted."""
+    if not holdings:
+        return "none"
+    return ", ".join(
+        f"{describe_role(h.role)}({h.role}) {h.account} delay={h.execution_delay}s" for h in holdings
+    )
+
+
+def role_row_problems(
+    holdings: list[RoleHolding], *, deployer: str, granted: set[tuple[int, str]], system_contracts: set[str],
+) -> tuple[list[str], list[str]]:
+    """(fails, notes) for the deployer-holds-no-role row.
+
+    The deployer may hold a role only when the strategy grants that role to the
+    deployer. After a handoff the grants name other accounts, so any role the
+    deployer still holds fails. Every other holder must be a strategy grant, one
+    of the vault's own contracts, or the IPOR DAO in its DAO role. WHITELIST
+    holders (depositors) are noted, not failed.
+    """
+    deployer_l = deployer.lower()
+    granted_l = {(int(role), account.lower()) for role, account in granted}
+    deployer_roles = {role for role, account in granted_l if account == deployer_l}
     system = {a.lower() for a in system_contracts}
     fails, notes = [], []
-    for role, account in sorted(held):
-        name = ROLE_NAMES.get(role, str(role))
-        if account in spec or account in system or role == IPOR_DAO_ROLE:
+    for holding in holdings:
+        label = (
+            f"{describe_role(holding.role)} ({holding.role}) with execution delay {holding.execution_delay}s"
+        )
+        if holding.account == deployer_l and holding.role not in deployer_roles:
+            fails.append(f"deployer {holding.account} still holds {label}")
             continue
-        if role == WHITELIST_ROLE:
-            notes.append(f"{account} may deposit (WHITELIST)")
+        if (holding.role, holding.account) in granted_l or holding.account in system or holding.role == IPOR_DAO_ROLE:
             continue
-        fails.append(f"{account} holds {name} ({role}) but the spec does not grant it")
+        if holding.role == WHITELIST_ROLE:
+            notes.append(f"{holding.account} may deposit (WHITELIST) delay={holding.execution_delay}s")
+            continue
+        fails.append(
+            f"unexpected role holder {holding.account} holds {label}; not in the strategy"
+        )
     return fails, notes
+
+

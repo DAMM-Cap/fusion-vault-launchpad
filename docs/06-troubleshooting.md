@@ -61,7 +61,11 @@ Symptoms first, then cause and fix.
 | Rehearsal withdrawal reverts on `request(uint256)` | the deployed WithdrawManager is shares-based | the stage uses `requestShares` → `releaseFunds(timestamp, shares)` → `redeemFromRequest`; update the repo |
 | `Refusing to broadcast to a live chain: signoff.… is not true` | a sign-off acknowledgement is missing | collect it from the human in their own words (`docs/05-human-in-the-loop.md` §4) and set the flag |
 | `plan_diff` reports `run_only` | the broadcast did something the plan did not declare | stop; compare artifacts; usually a config change between dry-run and broadcast |
-| `nonce too low` / stalled confirmations on a live chain | public RPC | private RPC; run detached; resume **without** `--force-restart` |
+| `check_fuses: extra fuse …`, `… is not in the Fuse Whitelist`, or `… is deprecated` | a fuse was added that the strategy does not declare, or it is not an active whitelist entry. A deprecated whitelisted fuse fails this row | remove it, or declare an active whitelisted fuse and add that address |
+| `check_fuses: factory-planted fuse 0x1Da8ba6A01084bb9446C40A548d038a6eF87526F has no whitelist entry` | the factory plants `BalanceFuseBurnRequestFee` and no deploy step removes it | a warning, not a failure. Not cleared by any step, including `02b` |
+| `check_fuses: missing declared fuse` | the strategy names a fuse `getFuses()` does not return | re-run the fuse step, or drop the name from the strategy |
+| `deployer … still holds` | the grants name other accounts and the deployer has not renounced that role | grant the role to the account the strategy names, then renounce it. A strategy that still grants the role to the deployer does not trip this row |
+| `unexpected role holder` | an account outside the strategy, the vault's own contracts and the IPOR DAO role holds a role | revoke it. A `WHITELIST` depositor is a note, not a failure |
 
 ## Data
 
