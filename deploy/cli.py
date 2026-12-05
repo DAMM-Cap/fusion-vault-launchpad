@@ -194,8 +194,14 @@ def _run_batch(cfg, session, state_path: Path, signer, linger, resume: dict | No
         managed = {v for k, v in inst.items() if k not in ("access_manager", "initial_owner") and v}
         managed |= {t for t, a in sim.authority.items() if a.lower() == am}     # e.g. the vault's price oracle
         limit = batch.batch_gas_limit(int(w3.eth.chain_id), int(w3.eth.get_block("latest")["gasLimit"]))
-        txs = batch.access_manager_txs(sim.calls, inst["access_manager"], managed, limit)
+        chain_id = int(w3.eth.chain_id)
+        txs = batch.access_manager_txs(sim.calls, inst["access_manager"], managed, limit, chain_id=chain_id, log=print)
         print(f"[batch] {len(sim.calls)} calls → {len(txs)} transaction(s): " + ", ".join(t["label"] for t in txs))
+        caps = batch.batch_caps(chain_id, limit)
+        print(f"[batch] caps per transaction: {caps.max_gas:,} gas (budget {caps.gas_budget:,}), "
+              f"{'no byte bound' if caps.max_signed_tx_bytes is None else f'{caps.max_signed_tx_bytes:,} signed bytes'}")
+        for i, t in enumerate(txs, 1):
+            print(f"[batch]   {i}/{len(txs)} gas {t['gas_used']:,} · ≤{t['signed_bytes']:,} signed bytes · {t['label']}")
         signer.set_batch(len(txs), batch_groups(txs, [r["step"] for r in sim.state.get("completed_steps", []) if r["step"] not in keep]))
         signer.step_started("batch")
         hashes_per_call: list[str] = []
