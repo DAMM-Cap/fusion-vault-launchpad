@@ -10,7 +10,8 @@ transaction and checks its target, calldata and nonce against an independent enc
 
 It also opens a Polygon session through `Web3Context.from_url` (anvil chain id 137, or a
 local stub that reports 137 when anvil is not installed). 4.4.0 already injects the PoA
-middleware there; a second inject raises Web3ValueError.
+middleware there; a second inject raises Web3ValueError. It also checks that `nonce=`
+reaches `build_transaction` on the impersonated, capture and browser send wrappers.
 
     python tools/sdk_smoke.py     # exit 0 = every check passed
 """
@@ -22,6 +23,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -66,6 +68,7 @@ class MemoryNode(BaseProvider):
         super().__init__()
         self.raw_txs: list[bytes] = []
         self.receipts: dict[str, dict] = {}
+        self.impersonated: list[dict] = []
 
     def make_request(self, method, params):
         handler = getattr(self, "_" + method, None)
@@ -121,6 +124,18 @@ class MemoryNode(BaseProvider):
 
     def _eth_getTransactionReceipt(self, tx_hash):
         return self.receipts.get(tx_hash)
+
+    def _anvil_impersonateAccount(self, _addr):
+        return None
+
+    def _anvil_setBalance(self, _addr, _bal):
+        return None
+
+    def _eth_sendTransaction(self, tx):
+        tx_hash = "0x" + "11" * 32
+        self.receipts[tx_hash] = _receipt(tx_hash, tx.get("from"), tx.get("to"))
+        self.impersonated.append(tx)
+        return tx_hash
 
 
 def sent(node: MemoryNode) -> list[tuple[str, bytes, int]]:
@@ -244,6 +259,91 @@ def check_poa_session(failures: list[str]) -> str:
     return kind
 
 
+def _receipt(tx_hash: str, sender, to) -> dict:
+    return {
+        "transactionHash": tx_hash, "transactionIndex": "0x0", "blockHash": "0x" + "ab" * 32,
+        "blockNumber": "0x1", "from": sender, "to": to, "cumulativeGasUsed": hex(21_000),
+        "gasUsed": hex(21_000), "effectiveGasPrice": hex(10**9), "contractAddress": None,
+        "logs": [], "logsBloom": "0x" + "00" * 256, "status": "0x1", "type": "0x2",
+    }
+
+
+def check_nonce_forwarding(ctx, session, failures: list[str]) -> None:
+    from deploy.browser_signer import BrowserSigner
+    from deploy.cli import _install_capture
+    from deploy.sdk_session import _install_impersonated_send
+
+    saved_send = ctx.send
+    forwarded: list[int | None] = []
+    orig_build = ctx.build_transaction
+
+    def recording_build(to, data, *, block="latest", nonce=None):
+        forwarded.append(nonce)
+        return orig_build(to, data, block=block, nonce=nonce)
+
+    def recording_send(to, data, *, nonce=None):
+        forwarded.append(nonce)
+        return {"gasUsed": 1, "transactionHash": HexBytes("0x" + "ab" * 32), "status": 1}
+
+    ctx.send = recording_send
+    capture = Path(tempfile.mkstemp(prefix="sdk-smoke-capture-", suffix=".jsonl")[1])
+    os.environ["DEPLOY_CAPTURE"] = str(capture)
+    try:
+        _install_capture(session)
+        session.ctx.send(VAULT, b"\x01", nonce=7)
+        if forwarded != [7]:
+            failures.append(f"capture_send forwarded {forwarded}, expected [7]")
+    except TypeError as exc:
+        failures.append(f"capture_send rejected nonce=: {exc}")
+    finally:
+        os.environ.pop("DEPLOY_CAPTURE", None)
+        capture.unlink(missing_ok=True)
+        ctx.send = saved_send
+        forwarded.clear()
+
+    ctx.build_transaction = recording_build
+    try:
+        _install_impersonated_send(ctx)
+        ctx.send(VAULT, b"\x02", nonce=8)
+        if forwarded != [8]:
+            failures.append(f"impersonated_send forwarded {forwarded}, expected [8]")
+    except TypeError as exc:
+        failures.append(f"impersonated_send rejected nonce=: {exc}")
+    except Exception as exc:
+        failures.append(f"impersonated_send failed: {type(exc).__name__}: {exc}")
+    finally:
+        ctx.build_transaction = orig_build
+        ctx.send = saved_send
+        forwarded.clear()
+
+    ctx.build_transaction = recording_build
+    browser_hash = "0x" + "cd" * 32
+    ctx.web3.provider.receipts[browser_hash] = _receipt(browser_hash, ctx.signer, VAULT)
+
+    class Queue:
+        account = Account.from_key(KEY).address
+
+        def submit(self, built, label, **_kw):
+            self.built = built
+            return SimpleNamespace(id=1)
+
+        def wait(self, _pending, _timeout):
+            return browser_hash
+
+    try:
+        BrowserSigner(Queue(), log=lambda *_a, **_k: None).install(ctx)
+        ctx.send(VAULT, b"\x03", nonce=9)
+        if forwarded != [9]:
+            failures.append(f"browser_send forwarded {forwarded}, expected [9]")
+    except TypeError as exc:
+        failures.append(f"browser_send rejected nonce=: {exc}")
+    except Exception as exc:
+        failures.append(f"browser_send failed: {type(exc).__name__}: {exc}")
+    finally:
+        ctx.build_transaction = orig_build
+        ctx.send = saved_send
+
+
 def check_unverified_exit(failures: list[str]) -> None:
     from deploy.cli import abandon_unverified_rehearsal
 
@@ -324,6 +424,7 @@ def main() -> int:
     if len(node.raw_txs) != len(expected):
         failures.append("the guarded transaction reached the node")
 
+    check_nonce_forwarding(ctx, session, failures)
     check_unverified_exit(failures)
     poa = check_poa_session(failures)
 
@@ -331,7 +432,7 @@ def main() -> int:
         print(f"FAIL {f}")
     if not failures:
         print(f"sdk smoke ok: {len(got)} transactions through the SDK wrappers, nonces {[n for *_, n in got]}, "
-              f"guard refused a codeless target, unverified exit clean, polygon session via {poa}")
+              f"guard refused a codeless target, nonce= forwarded, unverified exit clean, polygon session via {poa}")
     return 1 if failures else 0
 
 
