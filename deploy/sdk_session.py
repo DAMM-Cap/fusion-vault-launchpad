@@ -174,7 +174,8 @@ def open_session(cfg: StrategyConfig, context: DeployContext, broadcast: bool,
         print("INFO: DEPLOYER_PRIVATE_KEY not set — dry-run only (no signer)"
               + (f"; simulating sender {simulated_signer}" if simulated_signer else "") + ".", file=sys.stderr)
 
-    gas_mult = float(cfg.raw["execution"].get("gas_multiplier", 1.25))
+    from deploy.batch import gas_multiplier_from_execution
+    gas_mult = gas_multiplier_from_execution(cfg.raw.get("execution"))
     ctx = Web3Context.from_url(rpc, private_key=pk, gas_multiplier=gas_mult)
 
     if not ctx.web3.is_connected():

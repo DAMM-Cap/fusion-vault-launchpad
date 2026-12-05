@@ -26,8 +26,9 @@ def test_call_too_big_for_a_block_is_refused():
 
 def test_hyperevm_uses_the_big_block_limit():
     assert batch_gas_limit(999, 3_000_000) == 30_000_000
-    assert batch_gas_limit(42161, 1_125_899_906_842_624) == 30_000_000   # Arbitrum's reported block limit
-    assert batch_gas_limit(1, 45_000_000) == 30_000_000
+    assert batch_gas_limit(42161, 1_125_899_906_842_624) == 16_777_216   # Arbitrum reports ~1e15; EIP-7825 row wins
+    assert batch_gas_limit(1, 45_000_000) == 16_777_216       # EIP-7825, not the 30M legacy ceiling
+    assert batch_gas_limit(31337, 45_000_000) == 30_000_000    # no row: legacy
 
 
 def test_adopt_replaces_fork_hashes_with_live_ones():
