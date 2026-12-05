@@ -1,6 +1,14 @@
-"""Mode A handoff, proved on an anvil mainnet fork. Not collected by pytest.
+"""Mode A handoff, proved on an anvil mainnet fork.
 
-    ETH_RPC_URL=... .venv/bin/python rehearsals/mode_a_handoff_fork.py
+Not part of the default unit run. From the repo root, with an archive Ethereum
+RPC in the environment (never commit the URL):
+
+    RUN_FORK_TESTS=1 ETH_RPC_URL=<mainnet archive RPC> \
+        .venv/bin/python -m pytest fork_tests/test_mode_a_handoff_fork.py -q
+
+The fork is the shared anvil in fork_tests/conftest.py (tip of ETH_RPC_URL,
+chain 1, the chain and block this rehearsal already forks). Nothing is
+broadcast to mainnet.
 
 Clones a vault from the live FusionFactory, bootstraps the deployer, and runs
 ``13_mode_a_handoff``. Asserts:
@@ -13,16 +21,16 @@ Clones a vault from the live FusionFactory, bootstraps the deployer, and runs
 """
 from __future__ import annotations
 
-import os
-import socket
-import subprocess
-import sys
-import time
 from types import SimpleNamespace
 
+import pytest
 from eth_abi import decode as abi_decode
 from eth_account import Account
 from eth_utils import function_signature_to_4byte_selector
+from ipor_fusion.config.roles import Roles
+from ipor_fusion.core.access import AccessManager
+from ipor_fusion.core.context import Web3Context
+from ipor_fusion.core.fusion_factory import FusionFactory
 from web3 import Web3
 
 from deploy.handoff import (
@@ -35,14 +43,10 @@ from deploy.handoff import (
 from deploy.plan import RunRecorder
 from deploy.state import DeployState
 from deploy.steps import s13_mode_a_handoff as handoff_step
-from ipor_fusion.config.roles import Roles
-from ipor_fusion.core.access import AccessManager
-from ipor_fusion.core.context import Web3Context
-from ipor_fusion.core.fusion_factory import FusionFactory
+from fork_tests.conftest import ANVIL_KEY
 
 FACTORY = Web3.to_checksum_address("0xcd05909C4A1F8E501e4ED554cEF4Ed5E48D9b852")
 WETH = Web3.to_checksum_address("0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2")
-ANVIL_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
 ATOMIST_FLOOR = 3 * 86400
 OWNER_FLOOR = 14 * 86400
 HAS_ROLE = function_signature_to_4byte_selector("hasRole(uint64,address)")
@@ -50,44 +54,11 @@ GET_FLOOR = function_signature_to_4byte_selector("getMinimalExecutionDelayForRol
 
 
 def _fail(msg: str) -> None:
-    print(f"FAIL {msg}", file=sys.stderr)
-    raise SystemExit(1)
+    pytest.fail(msg)
 
 
 def _ok(msg: str) -> None:
     print(f"ok   {msg}")
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
-def _start_anvil(rpc: str) -> tuple[subprocess.Popen, str]:
-    port = _free_port()
-    proc = subprocess.Popen(
-        ["anvil", "--fork-url", rpc, "--port", str(port), "--chain-id", "1", "--silent"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
-    url = f"http://127.0.0.1:{port}"
-    deadline = time.monotonic() + 120
-    last = ""
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            err = proc.stderr.read().decode() if proc.stderr else ""
-            _fail(f"anvil exited {proc.returncode}: {err[-500:]}")
-        try:
-            w3 = Web3(Web3.HTTPProvider(url, request_kwargs={"timeout": 5}))
-            if w3.eth.chain_id == 1:
-                return proc, url
-        except Exception as exc:
-            last = str(exc)
-        time.sleep(0.5)
-    proc.terminate()
-    _fail(f"anvil did not answer on {url}: {last}")
-    raise AssertionError("unreachable")
 
 
 def _role_id(name: str) -> int:
@@ -187,21 +158,6 @@ def _send_raw(web3: Web3, key: str, to: str, data: bytes) -> dict:
     signed = Account.sign_transaction(tx, key)
     tx_hash = web3.eth.send_raw_transaction(signed.raw_transaction)
     return web3.eth.wait_for_transaction_receipt(tx_hash)
-
-
-def main() -> None:
-    rpc = os.environ.get("ETH_RPC_URL")
-    if not rpc:
-        _fail("ETH_RPC_URL is not set")
-    proc, url = _start_anvil(rpc)
-    try:
-        _run(url)
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
 
 
 def _run(url: str) -> None:
@@ -317,5 +273,7 @@ def _run(url: str) -> None:
     print("FORK REHEARSAL PASSED")
 
 
-if __name__ == "__main__":
-    main()
+def test_mode_a_handoff_fork(anvil_fork):
+    """Same scenarios as the standalone script, on the shared tip-of-mainnet fork."""
+    launched = anvil_fork()
+    _run(launched.url)
