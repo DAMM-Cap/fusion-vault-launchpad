@@ -2,8 +2,8 @@
   "source": {
     "repository": "IPOR-Labs/ipor-abi",
     "path": "mainnet/mainnet-polygon-fusion/addresses.json",
-    "commit": "98af39895846f3aa0f9fd643f2e285bc4760d2b3",
-    "fetched": "2026-10-30"
+    "commit": "37a52e51db9cf29bbf5e9c8d9200352df55086dd",
+    "fetched": "2026-12-04"
   },
   "addresses": {
     "AaveV3CollateralFuse": "0x3A42B06dCDFFA31c89e066AfaE41224290323160",
