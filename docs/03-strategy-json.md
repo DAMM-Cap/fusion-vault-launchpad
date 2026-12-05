@@ -107,6 +107,8 @@ Every market you act on needs a balance fuse. Include `ERC20_VAULT_BALANCE` with
 
 The **Universal Token Swapper encoding is dictated by the fuse family, not the market**. A word in the wrong layout is silently ignored by the fuse and every swap reverts. `deploy/swapper.py` enforces name → encoding at load; `--verify-only` fails on non-canonical words.
 
+Rehearsals encode `UniversalTokenSwapperWithVerificationFuse.enter` with `deploy.encoders.verification_swapper.UniversalTokenSwapperWithVerificationFuse`. `ipor-fusion` 4.4.0 has no wrapper for it. The calldata is `enter((address,address,uint256,(address[],bytes[],uint256[],address[])))`, selector `0x44ce06fa`. There is no `minAmountOut` and no slippage substrate: the cap is immutable on the fuse. The route must deliver `tokenOut` to the fuse's `EXECUTOR`, not to the vault. The mainnet instance `0x9d147c2972195355Aa4D1c7ee6c169d46b3D31b4` (market 1202, ipor-abi `SwapFuseUniversalTokenSwapperWithVerificationV2`) was checked on 2026-12-05: that selector is in the bytecode, the other swapper `enter` selectors are not, and `SLIPPAGE_REVERSE` is 0.98e18 (a fixed 2% USD cap).
+
 ### `callback_handlers[]`
 
 `{handler, sender, signature}`. Some fuses make an external protocol call the vault **back** in the middle of `execute()`; a Morpho flash loan calls `onMorphoFlashLoan(uint256,bytes)`. The vault only accepts such a call if a handler is registered for that `(sender, selector)` pair; otherwise it reverts `HandlerNotFound()` (`0x4bf4de4e`) on the first flash loan, after every other check has passed. Nothing else in the configuration reveals the gap, which is why the loader enforces it.

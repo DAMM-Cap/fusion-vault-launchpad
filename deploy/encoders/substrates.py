@@ -77,6 +77,8 @@ def encode_odos_substrate(values: list) -> list[bytes]:
 #   SELECTOR — UniversalTokenSwapperWithVerificationFuse (+ V2 on 1202):
 #              (uint32(selector) << 224) | uint160(target); a ZERO selector marks a token
 #              word (tokenIn / tokenOut / tokensDustToCheck must all be granted).
+#              Its enter is encoded by deploy/encoders/verification_swapper.py
+#              (ipor-fusion 4.4.0 has no wrapper; selector 0x44ce06fa).
 #
 # The pre-2026-09-02 `universal_substrate_sig_validated` encoder packed
 # target(20)|selector(4)|flag(1) left-aligned — a layout no deployed fuse reads
