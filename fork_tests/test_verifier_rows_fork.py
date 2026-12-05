@@ -4,7 +4,7 @@ Not part of the default unit run. From the repo root, with an archive Ethereum
 RPC in the environment (never commit the URL):
 
     RUN_FORK_TESTS=1 ETH_RPC_URL=<mainnet archive RPC> \
-        .venv/bin/python -m pytest fork_tests/test_verifier_rows.py -q
+        .venv/bin/python -m pytest fork_tests/test_verifier_rows_fork.py -q
 
 The fork is the shared anvil fixture in fork_tests/conftest.py, pinned to a
 FusionFactory v11 block. Nothing is broadcast to mainnet.
