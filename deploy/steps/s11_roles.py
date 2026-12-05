@@ -13,6 +13,7 @@ from web3 import Web3
 from deploy.browser_signer import SkipRequested
 from deploy.role_helpers import has_role_raw, wait_for_member
 from deploy.role_plan import grant_is_deferred, grant_is_optional
+from deploy.handoff import mode_a
 from deploy.roles import resolve_role_id
 
 NAME = "11_roles"
@@ -23,6 +24,11 @@ def run(cfg, deploy_ctx, session, instance, state, broadcast):
     assign_alpha = bool(getattr(session, "options", {}).get("assign_alpha"))
     if state.has_step(NAME) and not assign_alpha:
         print(f"[{NAME}] already done — skipping")
+        return
+    if mode_a(cfg.raw) and not assign_alpha:
+        print(f"[{NAME}] Mode A — final grants are sent by 13_mode_a_handoff, in the same transaction as the renounce")
+        if broadcast:
+            state.record(NAME, tx_hashes=[], notes={"deferred_to": "13_mode_a_handoff"})
         return
     access = AccessManager(instance["access_manager"])
     web3 = session.ctx.web3

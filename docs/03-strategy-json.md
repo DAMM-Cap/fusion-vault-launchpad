@@ -65,18 +65,19 @@ Before a **live** broadcast, `deploy/guards.py` additionally refuses any configu
 | `dao_fee_package_index` | **immutable.** Index into the factory's fee packages. Read the current packages with `getDaoFeePackage(uint256)` on the FusionFactory and confirm with the human. |
 | `expected_dao_fee_package` | optional. `{management_fee, performance_fee, fee_recipient}` in factory units (10000 = 100%). When set, `01_clone` calls `cloneWithExpectedFees` and the clone reverts with `DaoFeePackageMismatch` if the factory's package at `dao_fee_package_index` differs. Omit or `null` to keep plain `clone`. A factory without the function (FusionFactory v10 and earlier) fails before sending. A business client's own packages are checked before the global ones. |
 | `initial_owner_override` | the appointed **final** OWNER. `null` = the deployer. |
-| `deployer_temporary_owner` | `true`: clone under the deployer so it keeps a temporary OWNER role alongside the appointed owner (useful when an agent will later run hardening steps and renounce). `false`/`null`: clone under the appointed owner only. Make it an explicit decision. |
+| `deployer_temporary_owner` | `true` (Mode A): clone under the deployer, which keeps a temporary OWNER role and runs the pipeline, then `13_mode_a_handoff` grants the final roles and renounces the deployer in one transaction. `false`/`null` (Mode B): clone under the appointed owner only; the deployer's renounce stays manual. Make it an explicit decision. |
 
-If `deployer_temporary_owner` is `true` and `initial_owner_override` differs from the deployer, `roles.grants` **must** include an `OWNER_ROLE` grant for the appointed owner. Step `01_clone` warns otherwise.
+If `deployer_temporary_owner` is `true`, `initial_owner_override` is required and must differ from the deployer, and `roles.grants` must include an `OWNER_ROLE` grant for that account. The pipeline refuses to load the file otherwise, before any transaction. Step `01_clone` still warns if it is asked to clone a Mode A vault whose owner grant is missing.
 
 ### `roles`
 
 | Key | Notes |
 |---|---|
-| `execution_delay_seconds` | default per-grant delay applied by `11_roles` (usually 0 at launch) |
+| `execution_delay_seconds` | default per-grant delay. Mode B: applied by `11_roles`. Mode A: applied by `13_mode_a_handoff`. Usually 0 at launch. A configured `0` is a real delay, not "unset". |
 | `grants[]` | `{role, account, execution_delay_seconds?}`; role names as in `Roles.sol`: `OWNER_ROLE`, `GUARDIAN_ROLE`, `ATOMIST_ROLE`, `ALPHA_ROLE`, `FUSE_MANAGER_ROLE`, `PRE_HOOKS_MANAGER_ROLE`, `CLAIM_REWARDS_ROLE`, `TRANSFER_REWARDS_ROLE`, `WHITELIST_ROLE`, `CONFIG_INSTANT_WITHDRAWAL_FUSES_ROLE`, `WITHDRAW_MANAGER_REQUEST_FEE_ROLE`, `WITHDRAW_MANAGER_WITHDRAW_FEE_ROLE`, `UPDATE_MARKETS_BALANCES_ROLE`, `UPDATE_REWARDS_BALANCE_ROLE`, `PRICE_ORACLE_MIDDLEWARE_MANAGER_ROLE` |
+| `minimal_execution_delays[]` | Mode A only. `{role, delay_seconds}` floors passed to `setMinimalExecutionDelaysForRoles` before the final grants. A grant delay below its floor is refused at load. Do not floor a role whose grant delay is 0 (`ALPHA_ROLE`, `WHITELIST_ROLE`, `UPDATE_MARKETS_BALANCES_ROLE`) unless that grant's delay is raised to match. |
 
-How grants are used: `01b_bootstrap_roles` grants **the deployer** every role listed here so one signer can run the pipeline; `11_roles` grants the listed **accounts**; `10_whitelist` handles `WHITELIST_ROLE` from `whitelist.initial_accounts`. One account holding everything is the normal trial posture. The Guardian should still be a different account from the Owner.
+How grants are used: `01b_bootstrap_roles` grants **the deployer** every role listed here so one signer can run the pipeline. In Mode B, `11_roles` then grants the listed **accounts**. In Mode A, `11_roles` sends nothing: `13_mode_a_handoff` sets the floors, grants those accounts and renounces the deployer in one AccessManager `multicall`, `OWNER_ROLE` last. `10_whitelist` handles `WHITELIST_ROLE` from `whitelist.initial_accounts` in both modes. One account holding everything is the normal trial posture. The Guardian should still be a different account from the Owner.
 
 ### `fuses[]`, `balance_fuses[]`
 

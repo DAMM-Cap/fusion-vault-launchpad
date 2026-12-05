@@ -23,8 +23,9 @@ Steps run in this order. The **index** is what `--from-step` and `--only-step` t
 | 12 | `08_instant_withdrawal` | `configureInstantWithdrawalFuses` in queue order | CONFIG_INSTANT_WITHDRAWAL_FUSES |
 | 13 | `09_pre_hooks` | `setPreHookImplementations` | PRE_HOOKS_MANAGER |
 | 14 | `10_whitelist` | grants `WHITELIST_ROLE` to `whitelist.initial_accounts` | ATOMIST |
-| 15 | `11_roles` | grants every `roles.grants[]` account | role admins |
+| 15 | `11_roles` | Mode B: grants every `roles.grants[]` account. Mode A: sends nothing; the handoff owns those grants | role admins |
 | 16 | `12_transferability` | `enableTransferShares()` if enabled at launch: irreversible | ATOMIST |
+| 17 | `13_mode_a_handoff` | Mode A only. One AccessManager `multicall`: floors, then final grants with their delays, then the deployer renounces every role it holds, `OWNER_ROLE` last. Refuses, before any transaction, unless the appointed owner has an `OWNER_ROLE` grant. A rerun after success sends nothing. | OWNER (the deployer, until this step) |
 
 After the last step a broadcast runs the verification report (§6) and prints the deployed addresses. With `--rehearse` on a local fork it then runs the rehearsal stage (§4b): the vault is used, not only read.
 

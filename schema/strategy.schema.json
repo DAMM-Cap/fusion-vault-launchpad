@@ -181,6 +181,44 @@
           "type": "integer",
           "minimum": 0
         },
+        "minimal_execution_delays": {
+          "type": "array",
+          "description": "Mode A handoff floors (PlasmaVault.setMinimalExecutionDelaysForRoles, sent through AccessManager.execute inside the handoff multicall). A grant whose execution delay is below its floor is refused before any transaction. Omit a role, or set 0, when its grant delay is 0.",
+          "items": {
+            "type": "object",
+            "required": ["role", "delay_seconds"],
+            "properties": {
+              "role": {
+                "type": "string",
+                "enum": [
+                  "ADMIN_ROLE",
+                  "OWNER_ROLE",
+                  "GUARDIAN_ROLE",
+                  "IPOR_DAO_ROLE",
+                  "ATOMIST_ROLE",
+                  "ALPHA_ROLE",
+                  "FUSE_MANAGER_ROLE",
+                  "PRE_HOOKS_MANAGER_ROLE",
+                  "TECH_PERFORMANCE_FEE_MANAGER_ROLE",
+                  "TECH_MANAGEMENT_FEE_MANAGER_ROLE",
+                  "CLAIM_REWARDS_ROLE",
+                  "TRANSFER_REWARDS_ROLE",
+                  "WHITELIST_ROLE",
+                  "CONFIG_INSTANT_WITHDRAWAL_FUSES_ROLE",
+                  "WITHDRAW_MANAGER_REQUEST_FEE_ROLE",
+                  "WITHDRAW_MANAGER_WITHDRAW_FEE_ROLE",
+                  "UPDATE_MARKETS_BALANCES_ROLE",
+                  "UPDATE_REWARDS_BALANCE_ROLE",
+                  "PRICE_ORACLE_MIDDLEWARE_MANAGER_ROLE"
+                ]
+              },
+              "delay_seconds": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
         "grants": {
           "type": "array",
           "items": {

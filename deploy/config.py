@@ -12,6 +12,7 @@ import jsonschema  # REQUIRED — schema validation is part of the deploy contra
 
 
 from deploy.callbacks import callback_problems
+from deploy.handoff import handoff_problems
 from deploy.swapper import swapper_problems
 from deploy.clone_fees import parse_expected_dao_fee_package
 
@@ -86,3 +87,6 @@ def _semantic_checks(cfg: dict[str, Any]) -> None:
 
     # Zero recipient and a malformed pin are not expressible as a schema pattern alone.
     parse_expected_dao_fee_package(cfg.get("vault", {}))
+    problems = handoff_problems(cfg)
+    if problems:
+        raise ValueError("mode A handoff: " + "; ".join(problems))
