@@ -62,8 +62,10 @@ def build_batches(env, stage: str) -> list[RehearsalBatch]:
         # Size the loop from the rehearsal deposit, not from everything idle: a re-run on a used
         # fork vault would otherwise swap ever larger amounts through the same pools until the
         # swapper's oracle-vs-execution slippage check fails (UniversalTokenSwapperFuseSlippageFail).
-        # On 2026-12-05 that gap was 157.8 bps, inside the fuse's 2% cap, and the example's 100 bps
-        # NAV drift limit failed instead: 2.5x equity turns the same gap into about 394 bps.
+        # On a clean Base fork at block 66,484,500 that gap was 157.6 bps, inside the fuse's
+        # 2% cap, and the example's 100 bps NAV drift limit failed instead: 2.5x equity
+        # turns the same gap into 394.1 bps. A 1,000 USDC clip is 46.8 bps (still over the
+        # limit at 2.5x); a 100 USDC clip is 26.2 bps.
         idle = min(env.balance_of(usdc), env.deposit)
         flash_amount = int(idle * FLASH_TO_DEPOSIT)
         total_in = idle + flash_amount
