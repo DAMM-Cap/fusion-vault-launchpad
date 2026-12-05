@@ -91,6 +91,19 @@ def _clone_block(session, state) -> int | None:
         return None
 
 
+def abandon_unverified_rehearsal(*, signer, linger, verification_fails: int, rehearsal_fails: int) -> None:
+    """A key or impersonate rehearsal has no browser signer.
+
+    `linger` is `lambda: signer.linger(...)`. Calling it when `signer` is None raised
+    AttributeError and the process never printed the NOT VERIFIED line.
+    """
+    if signer is not None:
+        linger()
+    sys.exit(
+        f"NOT VERIFIED: verification fails={verification_fails}, rehearsal fails={rehearsal_fails}."
+    )
+
+
 def _install_capture(session) -> None:
     """DEPLOY_CAPTURE (set by the batch simulation): append every sent call, in order, with the step
     that sent it, so the live run can replay them as one batch."""
@@ -426,8 +439,12 @@ def main(argv=None, *, shared_signer=None, signer_meta=None):
             rreport = rehearse(cfg, deploy_ctx, session, state.fusion_instance, state_path)
             if vreport["fail"] or rreport["fail"]:
                 save_state(state_path, state)
-                linger()
-                sys.exit(f"NOT VERIFIED: verification fails={len(vreport['fail'])}, rehearsal fails={len(rreport['fail'])}.")
+                abandon_unverified_rehearsal(
+                    signer=signer,
+                    linger=linger,
+                    verification_fails=len(vreport["fail"]),
+                    rehearsal_fails=len(rreport["fail"]),
+                )
 
     if args.broadcast:
         save_state(state_path, state)

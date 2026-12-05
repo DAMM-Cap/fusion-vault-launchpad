@@ -118,6 +118,40 @@ def sent(node: MemoryNode) -> list[tuple[str, bytes, int]]:
     return out
 
 
+def check_unverified_exit(failures: list[str]) -> None:
+    from deploy.cli import abandon_unverified_rehearsal
+
+    signer = None
+
+    def old_linger():
+        signer.linger(0)  # the closure main() installs; signer is None on a key run
+
+    try:
+        old_linger()
+        failures.append("the old linger closure did not raise AttributeError")
+    except AttributeError as exc:
+        if "linger" not in str(exc):
+            failures.append(f"old linger crash was not the missing method: {exc}")
+    try:
+        abandon_unverified_rehearsal(signer=None, linger=old_linger, verification_fails=0, rehearsal_fails=2)
+        failures.append("unverified rehearsal returned instead of exiting")
+    except SystemExit as exc:
+        expected = "NOT VERIFIED: verification fails=0, rehearsal fails=2."
+        if exc.code != expected:
+            failures.append(f"unverified exit was {exc.code!r}")
+    except AttributeError:
+        failures.append("unverified rehearsal still calls linger when there is no signer")
+    called: list[str] = []
+    try:
+        abandon_unverified_rehearsal(
+            signer=object(), linger=lambda: called.append("yes"), verification_fails=1, rehearsal_fails=0,
+        )
+    except SystemExit:
+        pass
+    if called != ["yes"]:
+        failures.append("a browser signer was not given the page to linger")
+
+
 def main() -> int:
     node = MemoryNode()
     ctx = Web3Context(Web3(node), CHAIN_ID, private_key=KEY)
@@ -164,10 +198,13 @@ def main() -> int:
     if len(node.raw_txs) != len(expected):
         failures.append("the guarded transaction reached the node")
 
+    check_unverified_exit(failures)
+
     for f in failures:
         print(f"FAIL {f}")
     if not failures:
-        print(f"sdk smoke ok: {len(got)} transactions through the SDK wrappers, nonces {[n for *_, n in got]}, guard refused a codeless target")
+        print(f"sdk smoke ok: {len(got)} transactions through the SDK wrappers, nonces {[n for *_, n in got]}, "
+              f"guard refused a codeless target, unverified exit clean")
     return 1 if failures else 0
 
 
