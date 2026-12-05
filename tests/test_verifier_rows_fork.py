@@ -32,6 +32,7 @@ DEPLOYER_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff
 APPOINTED = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
 STRAY = "0x000000000000000000000000000000000000dEaD"
 WETH = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+DEPRECATED_BALANCE = "0x05bCb16a50DaFE0526FB7b3941B81B1B74a7877e"
 ATOMIST_DELAY = 259200
 CANDIDATE_FUSES = (
     "AaveV3CollateralFuse",
@@ -372,6 +373,41 @@ def test_verifier_rows_pass_after_handoff_and_fail_when_broken():
             "not in the Fuse Whitelist",
             "non-whitelisted fuse",
         )
+        # A mutant that warns on every inactive balance fuse still passes the
+        # factory-warning assertion above. This plant is a different address,
+        # deprecated on market 1, and the row must fail it.
+        balance_status = read_fuse_statuses(
+            w3, deploy_ctx.fuse_whitelist, [("AaveV3BalanceFuse", DEPRECATED_BALANCE)],
+        )[0]
+        if balance_status.state != STATE_DEPRECATED or not balance_status.listed:
+            raise RuntimeError(
+                f"AaveV3BalanceFuse {DEPRECATED_BALANCE} is not a listed deprecated fuse: {balance_status}"
+            )
+        snapshot_id = snap()
+        try:
+            _send(w3, APPOINTED, vault, _calldata(
+                "addBalanceFuse(uint256,address)", ["uint256", "address"], [1, DEPRECATED_BALANCE],
+            ))
+            balance_report = verify(cfg, deploy_ctx, session, instance_dict, since_block=since)
+            print("deprecated-balance report:\n" + _report_text(balance_report), flush=True)
+            named = any(
+                msg.lower().startswith("check_fuses:")
+                and "balance fuse" in msg.lower()
+                and DEPRECATED_BALANCE.lower() in msg.lower()
+                and "deprecated" in msg.lower()
+                for msg in balance_report["fail"]
+            )
+            mislabeled = any(
+                DEPRECATED_BALANCE.lower() in msg.lower() and "factory-planted" in msg.lower()
+                for msg in balance_report["warn"]
+            )
+            if not named or mislabeled:
+                raise AssertionError(
+                    "deprecated balance fuse must fail, not warn as factory-planted\n"
+                    + _report_text(balance_report)
+                )
+        finally:
+            revert(snapshot_id)
         missing = StrategyConfig(raw={
             **cfg.raw,
             "fuses": [*cfg.raw["fuses"], {"name": "MissingProbeFuse"}],

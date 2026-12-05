@@ -26,13 +26,19 @@ def test_audit_deployer_skips_the_keyless_zero_signer():
 
 
 class _Call:
+    def __init__(self, result):
+        self._result = result
+
     def call(self, ctx):
-        return []
+        return self._result
+
+
+EXTRA = "0x" + "11" * 20
 
 
 class _UnreadVault:
     def get_fuses(self):
-        return _Call()
+        return _Call([EXTRA])
 
     def read_balance_fuses(self, ctx):
         raise RuntimeError("rpc down")
@@ -40,7 +46,7 @@ class _UnreadVault:
 
 class _EmptyVault:
     def get_fuses(self):
-        return _Call()
+        return _Call([EXTRA])
 
     def read_balance_fuses(self, ctx):
         return []
@@ -55,20 +61,18 @@ def _row(cfg, vault):
     return fails
 
 
-def test_balance_fuse_read_error_fails_closed():
+def test_balance_fuse_read_error_fails_closed_and_keeps_set_failures():
     cfg = StrategyConfig(raw={"fuses": [], "balance_fuses": []}, path=Path("x.json"))
     fails = _row(cfg, _UnreadVault())
-    assert len(fails) == 1
-    assert "could not read balance fuses" in fails[0]
-    assert "rpc down" in fails[0]
+    assert any("could not read balance fuses" in msg and "rpc down" in msg for msg in fails)
+    assert any("extra fuse" in msg and EXTRA.lower() in msg.lower() for msg in fails)
 
 
-def test_unresolved_balance_fuse_name_fails_closed():
+def test_unresolved_balance_fuse_name_fails_closed_and_keeps_set_failures():
     cfg = StrategyConfig(
         raw={"fuses": [], "balance_fuses": [{"fuse": "NotARealFuse"}]},
         path=Path("x.json"),
     )
     fails = _row(cfg, _EmptyVault())
-    assert len(fails) == 1
-    assert "could not resolve balance fuse" in fails[0]
-    assert "NotARealFuse" in fails[0]
+    assert any("could not resolve balance fuse" in msg and "NotARealFuse" in msg for msg in fails)
+    assert any("extra fuse" in msg and EXTRA.lower() in msg.lower() for msg in fails)

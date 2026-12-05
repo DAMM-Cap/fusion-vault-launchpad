@@ -448,6 +448,8 @@ def _check_fuses_row(cfg, deploy_ctx, session, vault, _ok, _warn, _fail) -> None
             Web3.to_checksum_address(bf.fuse) for bf in vault.read_balance_fuses(session.ctx)
         ]
     except Exception as exc:
+        for msg in set_fails:
+            _fail(_checksum_addresses(msg))
         _fail(f"check_fuses: could not read balance fuses ({exc})")
         return
 
@@ -457,6 +459,8 @@ def _check_fuses_row(cfg, deploy_ctx, session, vault, _ok, _warn, _fail) -> None
         try:
             balance_named.append(deploy_ctx.fuse(name))
         except Exception as exc:
+            for msg in set_fails:
+                _fail(_checksum_addresses(msg))
             _fail(f"check_fuses: could not resolve balance fuse {name!r}: {exc}")
             return
 
