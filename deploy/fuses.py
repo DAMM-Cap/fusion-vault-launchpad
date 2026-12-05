@@ -28,6 +28,23 @@ def classify_fuses(
     return missing, unexpected, injected
 
 
+def fuse_set_row_problems(on_chain: set[str], declared: set[str], standard: set[str]) -> list[str]:
+    """Fail messages for the check_fuses row's set comparison. Pure — no chain reads.
+
+    A declared fuse absent on-chain is missing. An on-chain fuse that is neither
+    declared nor a standard factory fuse is extra. Standard factory fuses
+    (BurnRequestFeeFuse and its successors) are expected and produce no message.
+    Addresses in the messages are lowercased, matching `classify_fuses`.
+    """
+    missing, unexpected, _injected = classify_fuses(on_chain, declared, standard)
+    fails = [f"check_fuses: missing declared fuse {addr}" for addr in sorted(missing)]
+    fails += [
+        f"check_fuses: extra fuse {addr} is on the vault but neither declared nor a standard factory fuse"
+        for addr in sorted(unexpected)
+    ]
+    return fails
+
+
 def plan_standard_fuse_upgrade(on_chain: set[str], standard: list[str]) -> tuple[list[str], list[str]]:
     """Which standard (factory-injected) fuses to add / remove so the vault runs the
     LATEST version. ``standard`` is the context list ordered oldest → newest; the
