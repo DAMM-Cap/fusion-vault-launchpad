@@ -82,3 +82,14 @@ def test_flash_loan_fuse_with_callback_handler_ok():
         {"handler": "CallbackHandlerMorpho", "sender": "morpho_blue", "signature": "onMorphoFlashLoan(uint256,bytes)"}
     ]
     _semantic_checks(cfg)
+
+
+def test_expected_dao_fee_package_rejects_zero_recipient():
+    cfg = _base()
+    cfg["vault"]["expected_dao_fee_package"] = {
+        "management_fee": 30,
+        "performance_fee": 200,
+        "fee_recipient": "0x" + "00" * 20,
+    }
+    with pytest.raises(ValueError, match="zero address"):
+        _semantic_checks(cfg)

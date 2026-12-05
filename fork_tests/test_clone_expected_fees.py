@@ -1,0 +1,326 @@
+"""Mainnet-fork proof that 01_clone pins fees through cloneWithExpectedFees.
+
+Not part of the default unit run. From the repo root, with an archive Ethereum
+RPC in the environment (never commit the URL):
+
+    RUN_FORK_TESTS=1 ETH_RPC_URL=<mainnet archive RPC> \\
+        .venv/bin/python -m pytest fork_tests/test_clone_expected_fees.py -q
+
+The fork is anvil. Nothing is broadcast to mainnet.
+"""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+from eth_abi import decode as abi_decode
+from eth_abi import encode as abi_encode
+from eth_utils import function_signature_to_4byte_selector
+from web3 import Web3
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("RUN_FORK_TESTS") != "1",
+    reason="set RUN_FORK_TESTS=1 to clone against an anvil mainnet fork",
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+# Public anvil default account #0. The factory has no business-client package for it,
+# so a clone uses the global DAO packages.
+ANVIL_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+WETH = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+# Last block observed on the v10 implementation (read 2026-12-05): version() == 10
+# and selector 0xbd90823e is absent from 0xCDc4429CC74B0878c7Cb47685c01D21c8bAc0A1F.
+V10_BLOCK = 26_539_598
+# Global package 1 on the 2026-12-05 mainnet read. The success test still clones
+# whatever the factory applies for this sender; this pin fails if IPOR replaced it.
+PACKAGE_1 = (30, 200, "0xF6a9bd8F6DC537675D499Ac1CA14f2c55d8b5569")
+
+
+def _factory() -> str:
+    snap = json.loads((ROOT / "contexts/ipor-abi/mainnet-ethereum-fusion.json").read_text())
+    return Web3.to_checksum_address(snap["addresses"]["IporFusionFactoryProxy"])
+
+
+FACTORY = _factory()
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _stop(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    os.killpg(proc.pid, signal.SIGTERM)
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+
+
+def _start_anvil(fork_url: str, block: int | None) -> tuple[subprocess.Popen, str]:
+    port = _free_port()
+    cmd = [
+        "anvil",
+        "--fork-url", fork_url,
+        "--port", str(port),
+        "--host", "127.0.0.1",
+        "--gas-limit", "30000000",
+    ]
+    if block is not None:
+        cmd.extend(["--fork-block-number", str(block)])
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    url = f"http://127.0.0.1:{port}"
+    deadline = time.time() + 120
+    last = "not started"
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"anvil exited {proc.returncode} before the fork was ready")
+        try:
+            w3 = Web3(Web3.HTTPProvider(url, request_kwargs={"timeout": 2}))
+            if w3.is_connected() and w3.eth.chain_id == 1:
+                return proc, url
+        except Exception as exc:
+            last = type(exc).__name__
+        time.sleep(0.25)
+    _stop(proc)
+    raise RuntimeError(f"anvil mainnet fork was not ready within 120s ({last})")
+
+
+def _fork_url() -> str:
+    url = os.environ.get("ETH_RPC_URL")
+    if not url:
+        pytest.skip("ETH_RPC_URL is required for the mainnet fork tests")
+    return url
+
+
+@pytest.fixture(scope="module")
+def mainnet_fork():
+    proc, url = _start_anvil(_fork_url(), None)
+    try:
+        yield url
+    finally:
+        _stop(proc)
+
+
+@pytest.fixture(scope="module")
+def v10_fork():
+    proc, url = _start_anvil(_fork_url(), V10_BLOCK)
+    try:
+        yield url
+    finally:
+        _stop(proc)
+
+
+def _call(w3, to: str, signature: str, arg_types: list[str] | None = None, args: list | None = None) -> bytes:
+    data = function_signature_to_4byte_selector(signature)
+    if arg_types:
+        data += abi_encode(arg_types, args or [])
+    return w3.eth.call({"to": to, "data": data})
+
+
+def _uint(w3, to: str, signature: str) -> int:
+    (value,) = abi_decode(["uint256"], _call(w3, to, signature))
+    return value
+
+
+def _address(w3, to: str, signature: str) -> str:
+    (value,) = abi_decode(["address"], _call(w3, to, signature))
+    return Web3.to_checksum_address(value)
+
+
+def _applied_package(w3, sender: str, index: int) -> dict:
+    raw = _call(
+        w3, FACTORY, "getBusinessClientFeePackages(address)", ["address"], [sender],
+    )
+    packages, is_custom = abi_decode(["(uint256,uint256,address)[]", "bool"], raw)
+    if index >= len(packages):
+        raise AssertionError(f"package index {index} missing; factory returned {len(packages)}")
+    management, performance, recipient = packages[index]
+    return {
+        "management_fee": management,
+        "performance_fee": performance,
+        "fee_recipient": Web3.to_checksum_address(recipient),
+        "is_custom": is_custom,
+    }
+
+
+def _session(rpc: str):
+    from ipor_fusion.core.context import Web3Context
+    from ipor_fusion.core.fusion_factory import FusionFactory
+    from deploy.plan import RunRecorder
+    from deploy.sdk_session import Session, _install_monotonic_nonce, _install_target_guard
+
+    ctx = Web3Context.from_url(rpc, private_key=ANVIL_KEY, gas_multiplier=1.25)
+    _install_monotonic_nonce(ctx)
+    _install_target_guard(ctx)
+    signer = ctx.signer
+    assert signer is not None
+    return Session(
+        ctx=ctx,
+        factory=FusionFactory(FACTORY),
+        signer=signer,
+        rpc_url=rpc,
+        rpc_source="anvil fork",
+        broadcast=True,
+        recorder=RunRecorder(
+            strategy="clone-expected-fees",
+            config_hash="fork",
+            mode="broadcast",
+            chain_id=int(ctx.web3.eth.chain_id),
+            rpc_source="anvil fork",
+            signer=str(signer),
+            gas_multiplier=1.25,
+            context="mainnet-ethereum-fusion",
+        ),
+        client_version=str(ctx.web3.client_version),
+        is_local_node=True,
+    )
+
+
+def _cfg(expected: dict | None):
+    from deploy.config import StrategyConfig
+
+    vault = {
+        "name": "Expected Fees",
+        "symbol": "xFEE",
+        "underlying": WETH,
+        "redemption_delay_seconds": 0,
+        "dao_fee_package_index": 1,
+        "deployer_temporary_owner": True,
+    }
+    if expected is not None:
+        vault["expected_dao_fee_package"] = expected
+    return StrategyConfig(
+        raw={"meta": {"name": "clone-expected-fees"}, "vault": vault, "roles": {"grants": []}},
+        path=Path("fork-clone-expected-fees.json"),
+    )
+
+
+def _clone(session, expected: dict | None):
+    from deploy.state import DeployState
+    from deploy.steps.s01_clone import run
+
+    state = DeployState(config_hash="fork")
+    addrs = run(_cfg(expected), None, session, None, state, True)
+    return addrs, state
+
+
+def test_expected_package_clones_and_pins_fees(mainnet_fork):
+    session = _session(mainnet_fork)
+    w3 = session.ctx.web3
+    assert _uint(w3, FACTORY, "getFusionFactoryVersion()") == 11
+    applied = _applied_package(w3, session.signer, 1)
+    assert applied["is_custom"] is False
+    assert (
+        applied["management_fee"],
+        applied["performance_fee"],
+        applied["fee_recipient"],
+    ) == PACKAGE_1
+    expected = {key: applied[key] for key in ("management_fee", "performance_fee", "fee_recipient")}
+    addrs, state = _clone(session, expected)
+
+    tx_hash = state.completed_steps[-1].tx_hashes[0]
+    tx = w3.eth.get_transaction(tx_hash)
+    selector = bytes(tx["input"])[:4]
+    assert selector.hex() == "bd90823e", (
+        f"clone tx selector 0x{selector.hex()} is not cloneWithExpectedFees (0xbd90823e); "
+        "vault.expected_dao_fee_package was ignored and plain clone was sent"
+    )
+    action = session.recorder.actions[-1]
+    assert action.function == "cloneWithExpectedFees(...)"
+    assert action.args["expected_management_fee"] == "30"
+    assert action.args["expected_fee_recipient"] == PACKAGE_1[2]
+
+    from deploy.clone_fees import decode_clone_with_expected_fees
+
+    decoded = decode_clone_with_expected_fees(bytes(tx["input"]))
+    assert decoded["dao_fee_package_index"] == 1
+    assert decoded["management_fee"] == 30
+    assert decoded["performance_fee"] == 200
+    assert decoded["fee_recipient"] == PACKAGE_1[2]
+    assert decoded["underlying_token"] == WETH
+    assert decoded["owner"] == session.signer
+
+    fee_manager = addrs["fee_manager"]
+    assert _uint(w3, fee_manager, "getTotalManagementFee()") == 30
+    assert _uint(w3, fee_manager, "getTotalPerformanceFee()") == 200
+    assert _address(w3, fee_manager, "getIporDaoFeeRecipientAddress()") == PACKAGE_1[2]
+    assert w3.eth.get_code(addrs["plasma_vault"]) not in (b"", b"0x")
+
+
+def test_fee_mismatch_reverts_and_sends_nothing(mainnet_fork):
+    session = _session(mainnet_fork)
+    w3 = session.ctx.web3
+    applied = _applied_package(w3, session.signer, 1)
+    wrong = {
+        "management_fee": applied["management_fee"] + 1,
+        "performance_fee": applied["performance_fee"],
+        "fee_recipient": applied["fee_recipient"],
+    }
+    from deploy.state import DeployState
+    from deploy.steps.s01_clone import run
+
+    state = DeployState(config_hash="mismatch")
+    nonce = w3.eth.get_transaction_count(session.signer)
+    with pytest.raises(RuntimeError, match="DaoFeePackageMismatch") as caught:
+        run(_cfg(wrong), None, session, None, state, True)
+    message = str(caught.value)
+    assert "expected management=31" in message
+    assert "on-chain management=30" in message
+    assert "Nothing was sent." in message
+    assert w3.eth.get_transaction_count(session.signer) == nonce
+    assert state.fusion_instance is None
+    assert not state.has_step("01_clone")
+
+
+def test_omitted_expectation_uses_plain_clone(mainnet_fork):
+    session = _session(mainnet_fork)
+    w3 = session.ctx.web3
+    addrs, state = _clone(session, None)
+    tx = w3.eth.get_transaction(state.completed_steps[-1].tx_hashes[0])
+    selector = bytes(tx["input"])[:4]
+    assert selector.hex() == "8697b10a", (
+        f"omitted expected_dao_fee_package must keep plain clone (0x8697b10a), got 0x{selector.hex()}"
+    )
+    assert session.recorder.actions[-1].function == "clone(...)"
+    assert "expected_management_fee" not in session.recorder.actions[-1].args
+    assert _uint(w3, addrs["fee_manager"], "getTotalManagementFee()") == 30
+    assert _address(w3, addrs["fee_manager"], "getIporDaoFeeRecipientAddress()") == PACKAGE_1[2]
+
+
+def test_factory_without_the_selector_fails_before_sending(v10_fork):
+    session = _session(v10_fork)
+    w3 = session.ctx.web3
+    assert _uint(w3, FACTORY, "getFusionFactoryVersion()") == 10
+    from deploy.state import DeployState
+    from deploy.steps.s01_clone import run
+
+    state = DeployState(config_hash="v10")
+    nonce = w3.eth.get_transaction_count(session.signer)
+    expected = {
+        "management_fee": PACKAGE_1[0],
+        "performance_fee": PACKAGE_1[1],
+        "fee_recipient": PACKAGE_1[2],
+    }
+    with pytest.raises(RuntimeError, match="does not expose cloneWithExpectedFees") as caught:
+        run(_cfg(expected), None, session, None, state, True)
+    message = str(caught.value)
+    assert "bd90823e" in message
+    assert "Nothing was sent." in message
+    assert w3.eth.get_transaction_count(session.signer) == nonce
+    assert state.fusion_instance is None
+    assert not state.has_step("01_clone")

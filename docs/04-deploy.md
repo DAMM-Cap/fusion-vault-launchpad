@@ -9,7 +9,7 @@ Steps run in this order. The **index** is what `--from-step` and `--only-step` t
 | Idx | Step | What it does | Signer needs |
 |---|---|---|---|
 | 0 | `00_dry_run_report` | prints the plan header | — |
-| 1 | `01_clone` | `FusionFactory.clone(...)` → vault, access manager, fee/rewards/withdraw/context/price managers. Previews the deterministic addresses via `eth_call` first. | gas |
+| 1 | `01_clone` | `FusionFactory.clone(...)` → vault, access manager, fee/rewards/withdraw/context/price managers. Previews the deterministic addresses via `eth_call` first. When `vault.expected_dao_fee_package` is set, calls `cloneWithExpectedFees` instead and reverts if that package differs; a factory without the function fails before sending. | gas |
 | 2 | `01b_bootstrap_roles` | grants the **deployer** every role listed in `roles.grants` so one signer can run the pipeline | OWNER (from clone) |
 | 3 | `01c_total_supply_cap` | sets the cap from `total_supply_cap_underlying` using the vault's own `decimals()` | ATOMIST |
 | 4 | `02_add_fuses` | `addFuses` for every `fuses[].name`, gated on the on-chain `FuseWhitelist` | FUSE_MANAGER |

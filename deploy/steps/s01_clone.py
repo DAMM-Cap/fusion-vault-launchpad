@@ -1,10 +1,29 @@
-"""Step 01: FusionFactory.clone — deploys the full vault stack."""
+"""Step 01: FusionFactory.clone — deploys the full vault stack.
+
+When vault.expected_dao_fee_package is set, the step calls cloneWithExpectedFees
+instead, so a DAO fee package that differs from the one the strategy read
+reverts before the vault exists. A factory without that entry point
+(FusionFactory v10 and earlier) fails before anything is sent. Omit the field
+to keep plain clone.
+"""
 from __future__ import annotations
 
 from dataclasses import asdict
 
 from eth_abi import decode
 from web3 import Web3
+from ipor_fusion.core.contract import Call
+
+from deploy.clone_fees import (
+    ExpectedDaoFeePackage,
+    clone_with_expected_fees_failure,
+    encode_clone_with_expected_fees,
+    eip1967_slot_int,
+    implementation_from_slot,
+    missing_selector_message,
+    parse_expected_dao_fee_package,
+    selector_check,
+)
 
 NAME = "01_clone"
 
@@ -15,6 +34,69 @@ def _call_as(call, sender, web3):
     values = tuple(decode(call.output_types, bytes(raw)))
     single = values[0] if len(values) == 1 else values
     return call.decoder(single) if call.decoder is not None else single
+
+
+def _require_clone_with_expected_fees(session) -> None:
+    """Fail before any clone call when the factory cannot pin fees.
+
+    The selector lives in the UUPS implementation, not the 163-byte proxy, so
+    the check reads the EIP-1967 slot and then the implementation bytecode.
+    """
+    web3 = session.ctx.web3
+    factory = Web3.to_checksum_address(session.factory.address)
+    proxy_code = bytes(web3.eth.get_code(factory))
+    slot = bytes(web3.eth.get_storage_at(factory, eip1967_slot_int()))
+    implementation = implementation_from_slot(slot)
+    implementation_code = (
+        bytes(web3.eth.get_code(implementation)) if implementation is not None else None
+    )
+    check = selector_check(proxy_code, slot, implementation_code)
+    if check.exposed:
+        return
+    raise RuntimeError(
+        f"[{NAME}] {missing_selector_message(factory, implementation=check.implementation)} "
+        "Nothing was sent."
+    )
+
+
+def _clone_call(session, args: dict, expected: ExpectedDaoFeePackage | None):
+    if expected is None:
+        return session.factory.clone(**args)
+    return Call(
+        to=Web3.to_checksum_address(session.factory.address),
+        data=encode_clone_with_expected_fees(**args, expected=expected),
+    )
+
+
+def _preview_clone(session, call, expected: ExpectedDaoFeePackage | None):
+    """Deterministic addresses. The call must come from the signer: the factory
+    picks the DAO fee package by msg.sender (a business client's own list first)."""
+    if expected is None:
+        return _call_as(call, session.signer, session.ctx.web3)
+    try:
+        raw = session.ctx.web3.eth.call({
+            "to": call.to,
+            "data": call.data,
+            "from": Web3.to_checksum_address(session.signer),
+        })
+    except Exception as exc:
+        raise RuntimeError(
+            f"[{NAME}] {clone_with_expected_fees_failure(exc, sent=False)}"
+        ) from exc
+    if not raw:
+        raise RuntimeError(f"[{NAME}] clone preview returned no data. Nothing was sent.")
+    return session.factory.decode_clone_result(bytes(raw))
+
+
+def _send_clone(session, call, expected: ExpectedDaoFeePackage | None):
+    try:
+        return call.send(session.ctx)
+    except Exception as exc:
+        if expected is None:
+            raise
+        raise RuntimeError(
+            f"[{NAME}] {clone_with_expected_fees_failure(exc, sent=True)}"
+        ) from exc
 
 
 def _owner_model_banner(cfg, deployer, appointed_owner, keep_deployer_owner):
@@ -87,6 +169,7 @@ def run(cfg, deploy_ctx, session, instance_holder, state, broadcast):
             "to true (the deployer owns it during setup and hands OWNER to the appointed owner at the end), or run "
             "the whole deployment signed by the appointed owner's wallet.")
 
+    expected = parse_expected_dao_fee_package(vault)
     args = dict(
         asset_name=vault["name"],
         asset_symbol=vault["symbol"],
@@ -95,12 +178,16 @@ def run(cfg, deploy_ctx, session, instance_holder, state, broadcast):
         owner=owner,
         dao_fee_package_index=int(vault["dao_fee_package_index"]),
     )
+    if expected is not None:
+        print(
+            f"[{NAME}] pinning DAO fee package {args['dao_fee_package_index']}: "
+            f"management={expected.management_fee} performance={expected.performance_fee} "
+            f"recipient={expected.fee_recipient} (factory units, 10000 = 100%)"
+        )
+        _require_clone_with_expected_fees(session)
 
-    # Preview via eth_call to learn CREATE2 deterministic addresses. The call must come
-    # from the deployer: the factory picks the DAO fee package by msg.sender (a business
-    # client's own list first), and the SDK's Call.call() sends no `from`, so the preview
-    # would check the index against the default packages and revert for a client index.
-    preview = _call_as(session.factory.clone(**args), session.signer, session.ctx.web3)
+    call = _clone_call(session, args, expected)
+    preview = _preview_clone(session, call, expected)
     addrs = {
         "plasma_vault": preview.plasma_vault,
         "access_manager": preview.access_manager,
@@ -117,10 +204,17 @@ def run(cfg, deploy_ctx, session, instance_holder, state, broadcast):
     print(f"[{NAME}]   fee_manager={addrs['fee_manager']}")
     print(f"[{NAME}]   initial_owner={addrs['initial_owner']}")
 
+    recorded = {k: str(v) for k, v in args.items()}
+    if expected is not None:
+        recorded["expected_management_fee"] = str(expected.management_fee)
+        recorded["expected_performance_fee"] = str(expected.performance_fee)
+        recorded["expected_fee_recipient"] = expected.fee_recipient
     rec = session.recorder.add(
-        NAME, action="clone", key=vault["symbol"], function="clone(...)",
+        NAME, action="clone", key=vault["symbol"],
+        function="cloneWithExpectedFees(...)" if expected is not None else "clone(...)",
         target=str(session.factory.address) if hasattr(session.factory, "address") else None,
-        args={k: str(v) for k, v in args.items()},
+        args=recorded,
+        calldata=("0x" + call.data.hex()) if expected is not None else None,
     )
 
     if not broadcast:
@@ -130,7 +224,7 @@ def run(cfg, deploy_ctx, session, instance_holder, state, broadcast):
 
     # Set the instance only after the clone is mined: a failed or unsigned send must not leave
     # preview addresses in state, or the next run would skip the clone and configure nothing.
-    receipt = session.factory.clone(**args).send(session.ctx)
+    receipt = _send_clone(session, call, expected)
     state.fusion_instance = addrs
     tx_hash = receipt["transactionHash"].hex()
     print(f"[{NAME}] tx {tx_hash} gas_used={receipt['gasUsed']}")
@@ -147,5 +241,12 @@ def run(cfg, deploy_ctx, session, instance_holder, state, broadcast):
         "deployer_temporary_owner": keep_deployer_owner,
         "renounce_deployer_owner_at_hardening_end": keep_deployer_owner and appointed_owner != deployer,
     }
-    state.record(NAME, tx_hashes=[tx_hash], notes={**addrs, "owner_model": owner_model})
+    notes = {**addrs, "owner_model": owner_model}
+    if expected is not None:
+        notes["expected_dao_fee_package"] = {
+            "management_fee": expected.management_fee,
+            "performance_fee": expected.performance_fee,
+            "fee_recipient": expected.fee_recipient,
+        }
+    state.record(NAME, tx_hashes=[tx_hash], notes=notes)
     return addrs
