@@ -168,14 +168,11 @@ class BatchCaps:
     source: str
 
 
-def require_gas_multiplier(value) -> float:
-    """The multiplier the signer will apply. Missing, non-numeric, or not strictly positive is an error:
-    batch signing must not assume the SDK's 1.25 default, because a higher value signs over EIP-7825."""
-    if value is None:
-        raise RuntimeError(
-            "execution.gas_multiplier is missing; batch signing needs it because the signed gas limit is "
-            "int(estimate * gas_multiplier) and must stay inside the chain's per-transaction cap. "
-            "Set execution.gas_multiplier in the strategy (there is no silent default here).")
+DEFAULT_GAS_MULTIPLIER = 1.25   # SDK default when execution.gas_multiplier is omitted (docs/03-strategy-json.md)
+
+
+def positive_gas_multiplier(value) -> float:
+    """A configured multiplier must be a number > 0. Zero would make the signed gas limit 0."""
     try:
         mult = float(value)
     except (TypeError, ValueError) as exc:
@@ -183,6 +180,27 @@ def require_gas_multiplier(value) -> float:
     if not mult > 0:
         raise RuntimeError(f"execution.gas_multiplier must be > 0, got {value!r}")
     return mult
+
+
+def gas_multiplier_from_execution(execution) -> float:
+    """The multiplier the signer applies, and therefore the one the batch must budget for.
+    An omitted key is the SDK default, 1.25 — the same value `Web3Context` signs with. A present value
+    that is not > 0 fails. This is the one resolver; the session stores the result on the recorder."""
+    raw = execution.get("gas_multiplier") if isinstance(execution, dict) else None
+    if raw is None:
+        return DEFAULT_GAS_MULTIPLIER
+    return positive_gas_multiplier(raw)
+
+
+def require_gas_multiplier(value) -> float:
+    """The multiplier the signer already resolved (`session.recorder.gas_multiplier`). None means the
+    caller did not pass it — an omitted strategy key is not an error, the session has already defaulted
+    it. Not > 0 fails."""
+    if value is None:
+        raise RuntimeError(
+            "batch signing was not given the signer's gas_multiplier (session.recorder.gas_multiplier). "
+            "An omitted execution.gas_multiplier is 1.25, the same default the signer uses.")
+    return positive_gas_multiplier(value)
 
 
 def _gas_budget(max_gas: int, gas_multiplier: float) -> int:

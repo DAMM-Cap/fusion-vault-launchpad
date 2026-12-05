@@ -153,13 +153,37 @@ def test_multiplier_above_125_refuses_a_call_the_old_budget_would_sign_over_the_
         access_manager_txs([_call(VAULT, "oversize", gas=13_421_772)], AM, {VAULT}, MAINNET_GAS, chain_id=1, gas_multiplier=1.5)
 
 
-def test_missing_or_non_positive_multiplier_is_refused():
+def test_zero_multiplier_is_refused_but_an_omitted_key_uses_the_signer_default(tmp_path):
+    """The schema leaves execution.gas_multiplier optional and the signer uses 1.25 when it is absent.
+    A chain with no row keeps the gas-only split and does not need a multiplier at all."""
+    import json
+    from pathlib import Path
+    from deploy.config import load_strategy
+    from deploy.batch import gas_multiplier_from_execution
+
+    raw = json.loads(Path("strategies/example-usdc-aave-base.json").read_text())
+    del raw["execution"]["gas_multiplier"]
+    path = tmp_path / "no-multiplier.json"
+    path.write_text(json.dumps(raw))
+    cfg = load_strategy(path)
+    assert "gas_multiplier" not in cfg.raw["execution"]
+    mult = gas_multiplier_from_execution(cfg.raw["execution"])
+    assert mult == 1.25
+    caps = batch_caps(1, 45_000_000, gas_multiplier=mult)
+    assert caps.gas_budget == 13_421_772
+    txs = access_manager_txs([_call(VAULT, s, gas=9_000_000) for s in "ab"], AM, {VAULT}, 45_000_000,
+                             chain_id=1, gas_multiplier=mult)
+    assert [len(t["calls"]) for t in txs] == [1, 1]
+    said = []
+    caps999 = batch_caps(999, 30_000_000, log=said.append)
+    assert caps999.row is False and caps999.max_signed_tx_bytes is None and caps999.gas_budget == 24_000_000
+    assert any("999" in line and "no per-chain" in line for line in said)
+    txs999 = access_manager_txs([_call(VAULT, "big", size=140_000)], AM, {VAULT}, 30_000_000, chain_id=999)
+    assert len(txs999) == 1 and txs999[0]["signed_bytes"] > MAINNET_BYTES
     with pytest.raises(RuntimeError, match="gas_multiplier"):
         batch_caps(1, MAINNET_GAS)
-    with pytest.raises(RuntimeError, match="gas_multiplier"):
-        batch_caps(1, MAINNET_GAS, gas_multiplier=0)
-    with pytest.raises(RuntimeError, match="gas_multiplier"):
-        access_manager_txs([_call(VAULT, "a")], AM, {VAULT}, MAINNET_GAS, chain_id=1)
+    with pytest.raises(RuntimeError, match="must be > 0"):
+        gas_multiplier_from_execution({"gas_multiplier": 0})
 
 
 def test_call_exactly_at_the_gas_budget_is_accepted():

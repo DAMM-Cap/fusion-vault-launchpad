@@ -195,7 +195,7 @@ def _run_batch(cfg, session, state_path: Path, signer, linger, resume: dict | No
         managed |= {t for t, a in sim.authority.items() if a.lower() == am}     # e.g. the vault's price oracle
         limit = batch.batch_gas_limit(int(w3.eth.chain_id), int(w3.eth.get_block("latest")["gasLimit"]))
         chain_id = int(w3.eth.chain_id)
-        gas_multiplier = batch.require_gas_multiplier((cfg.raw.get("execution") or {}).get("gas_multiplier"))
+        gas_multiplier = batch.positive_gas_multiplier(session.recorder.gas_multiplier)
         caps = batch.batch_caps(chain_id, limit, gas_multiplier=gas_multiplier, log=print)
         txs = batch.access_manager_txs(sim.calls, inst["access_manager"], managed, limit,
                                        chain_id=chain_id, gas_multiplier=gas_multiplier)
