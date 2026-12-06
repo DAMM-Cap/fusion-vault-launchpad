@@ -440,6 +440,46 @@ def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None, d
     return report
 
 
+def _logs_since(w3, address: str, topics: list, since_block: int | None) -> list:
+    """Logs from `address` since the clone, oldest first.
+
+    `since_block` is the clone block when the caller knows it. Otherwise
+    binary-search for the first block where `address` has code, so an event in
+    that block is included and the scan does not start at genesis. A get_logs
+    range the node rejects is retried in a smaller window; at 1,000 blocks the
+    error is raised. Both the role row and the callback row use this: each
+    passes the contract that emitted the event, which is created in the clone.
+    """
+    address = Web3.to_checksum_address(address)
+    latest = int(w3.eth.block_number)
+    if since_block is not None:
+        start = since_block
+    else:
+        lo, hi = 0, latest
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if w3.eth.get_code(address, block_identifier=mid):
+                hi = mid
+            else:
+                lo = mid + 1
+        start = lo
+    logs: list = []
+    step = 100_000
+    while start <= latest:
+        end = min(start + step - 1, latest)
+        try:
+            logs += w3.eth.get_logs({
+                "address": address, "fromBlock": start, "toBlock": end, "topics": topics,
+            })
+            start = end + 1
+        except Exception:
+            if step <= 1_000:
+                raise
+            step //= 4
+    logs.sort(key=lambda item: (item["blockNumber"], item["logIndex"]))
+    return logs
+
+
 def _role_events(w3, access_manager: str, vault: str, since_block: int | None = None) -> list[tuple]:
     """RoleGranted / RoleRevoked since the vault was created, in order.
 
@@ -451,25 +491,7 @@ def _role_events(w3, access_manager: str, vault: str, since_block: int | None = 
     granted = Web3.keccak(text="RoleGranted(uint64,address,uint32,uint48,bool)").hex()
     revoked = Web3.keccak(text="RoleRevoked(uint64,address)").hex()
     granted, revoked = ("0x" + granted.removeprefix("0x"), "0x" + revoked.removeprefix("0x"))
-    latest = int(w3.eth.block_number)
-    lo, hi = (since_block, since_block) if since_block is not None else (0, latest)   # clone block, or search for it
-    while lo < hi:
-        mid = (lo + hi) // 2
-        if w3.eth.get_code(am, block_identifier=mid):
-            hi = mid
-        else:
-            lo = mid + 1
-    logs, start, step = [], lo, 100_000
-    while start <= latest:
-        end = min(start + step - 1, latest)
-        try:
-            logs += w3.eth.get_logs({"address": am, "fromBlock": start, "toBlock": end, "topics": [[granted, revoked]]})
-            start = end + 1
-        except Exception:
-            if step <= 1_000:
-                raise
-            step //= 4
-    logs.sort(key=lambda l: (l["blockNumber"], l["logIndex"]))
+    logs = _logs_since(w3, am, [[granted, revoked]], since_block)
     out = []
     for l in logs:
         t0 = "0x" + bytes(l["topics"][0]).hex().removeprefix("0x")
@@ -505,37 +527,13 @@ def _callback_handler_updates(
     """CallbackHandlerUpdated on the vault since the clone, oldest first.
 
     The event is emitted by the vault (PlasmaVaultBase is delegatecalled).
-    When `since_block` is unknown, start at the block the vault's code appears.
+    When `since_block` is unknown, the scan starts at the block the vault's
+    code appears.
     """
-    vault = Web3.to_checksum_address(vault)
     topic = "0x" + Web3.keccak(text=CALLBACK_HANDLER_UPDATED).hex().removeprefix("0x")
-    latest = int(w3.eth.block_number)
-    if since_block is None:
-        lo, hi = 0, latest
-        while lo < hi:
-            mid = (lo + hi) // 2
-            if w3.eth.get_code(vault, block_identifier=mid):
-                hi = mid
-            else:
-                lo = mid + 1
-        start_block = lo
-    else:
-        start_block = since_block
-    logs: list = []
-    start, step = start_block, 100_000
-    while start <= latest:
-        end = min(start + step - 1, latest)
-        try:
-            logs += w3.eth.get_logs({
-                "address": vault, "fromBlock": start, "toBlock": end, "topics": [topic],
-            })
-            start = end + 1
-        except Exception:
-            if step <= 1_000:
-                raise
-            step //= 4
-    logs.sort(key=lambda item: (item["blockNumber"], item["logIndex"]))
+    logs = _logs_since(w3, vault, [topic], since_block)
     return [decode_callback_handler_updated(item) for item in logs]
+
 
 
 _ADDR_RE = re.compile(r"0x[0-9a-fA-F]{40}")

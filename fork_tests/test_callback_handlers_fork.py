@@ -14,6 +14,10 @@ a second `updateCallbackHandler` (here, the Aave pool's `executeOperation`)
 still produced "all 1 callback handlers registered". The live map is rebuilt
 from `CallbackHandlerUpdated`: a later update overwrites, a zero handler
 removes, and an extra, missing, or mismatched entry fails by name.
+
+`since_block=None` binary-searches for the first block with code. The second
+test mines the clone, the OWNER grant, and the first handler into that one
+block, so a search that starts one block later drops both events.
 """
 from __future__ import annotations
 
@@ -220,3 +224,105 @@ def test_callback_row_fails_extra_missing_and_mismatched_handlers(mainnet_fork: 
     _require(cleared, "ok", "callback handlers registered", "removing the extra leaves the declared map")
     _forbid(cleared, "fail", "extra callback handler", "a zero handler drops the extra entry")
     _forbid(cleared, "fail", "callback handler", "the cleared map matches the strategy")
+
+
+def _queue(w3, sender: str, to: str, data: bytes, nonce: int, gas: int):
+    return w3.eth.send_transaction({
+        "from": Web3.to_checksum_address(sender),
+        "to": Web3.to_checksum_address(to),
+        "data": data,
+        "gas": gas,
+        "nonce": nonce,
+    })
+
+
+def _automine(w3, enabled: bool) -> None:
+    res = w3.provider.make_request("anvil_setAutomine", [enabled])
+    if res.get("error"):
+        raise RuntimeError(f"anvil_setAutomine {enabled} rejected: {res['error']}")
+
+
+def test_unknown_since_block_includes_the_clone_block(mainnet_fork: AnvilFork):
+    """A late bisection drops the clone block's first role and callback events."""
+    w3 = Web3(Web3.HTTPProvider(mainnet_fork.url, request_kwargs={"timeout": 60}))
+    ctx = Web3Context.from_url(mainnet_fork.url, private_key=ANVIL_KEY)
+    deploy_ctx = load_context("mainnet-ethereum-fusion")
+    factory = FusionFactory(deploy_ctx.fusion_factory)
+    clone = factory.clone(
+        asset_name="Birth Block",
+        asset_symbol="bROWS",
+        underlying_token=Web3.to_checksum_address(WETH),
+        redemption_delay_seconds=1,
+        owner=Web3.to_checksum_address(DEPLOYER),
+        dao_fee_package_index=0,
+    )
+    preview = clone.call(ctx)
+    morpho = deploy_ctx.resolve_address("morpho_blue")
+    morpho_handler = deploy_ctx.callback_handler("CallbackHandlerMorpho")
+    nonce = w3.eth.get_transaction_count(DEPLOYER)
+    grant = "grantRole(uint64,address,uint32)"
+
+    _automine(w3, False)
+    try:
+        clone_hash = _queue(w3, DEPLOYER, clone.to, clone.data, nonce, 20_000_000)
+        _queue(w3, DEPLOYER, preview.access_manager, _calldata(
+            grant, ["uint64", "address", "uint32"],
+            [int(Roles.ATOMIST_ROLE), DEPLOYER, 0],
+        ), nonce + 1, 1_000_000)
+        _queue(w3, DEPLOYER, preview.access_manager, _calldata(
+            grant, ["uint64", "address", "uint32"],
+            [int(Roles.FUSE_MANAGER_ROLE), DEPLOYER, 0],
+        ), nonce + 2, 1_000_000)
+        update_hash = _queue(w3, DEPLOYER, preview.plasma_vault, _calldata(
+            UPDATE, ["address", "address", "bytes4"],
+            [morpho_handler, morpho, selector(MORPHO_SIG)],
+        ), nonce + 3, 1_000_000)
+        mined = w3.provider.make_request("evm_mine", [])
+        if mined.get("error"):
+            raise RuntimeError(f"evm_mine rejected: {mined['error']}")
+    finally:
+        _automine(w3, True)
+
+    clone_receipt = w3.eth.wait_for_transaction_receipt(clone_hash, timeout=60)
+    update_receipt = w3.eth.wait_for_transaction_receipt(update_hash, timeout=60)
+    if clone_receipt.status != 1 or update_receipt.status != 1:
+        raise RuntimeError(
+            f"birth-block txs reverted: clone={clone_receipt.status} update={update_receipt.status}"
+        )
+    instance = factory.decode_clone_receipt(clone_receipt)
+    if instance.plasma_vault != preview.plasma_vault:
+        raise RuntimeError(
+            f"preview vault {preview.plasma_vault} != mined vault {instance.plasma_vault}"
+        )
+    birth = int(clone_receipt.blockNumber)
+    if int(update_receipt.blockNumber) != birth:
+        raise RuntimeError(
+            f"handler update mined in {int(update_receipt.blockNumber)}, clone in {birth}"
+        )
+    if w3.eth.get_code(instance.plasma_vault, birth - 1):
+        raise RuntimeError(f"vault already had code at block {birth - 1}")
+    if not w3.eth.get_code(instance.plasma_vault, birth):
+        raise RuntimeError(f"vault has no code at its clone block {birth}")
+
+    cfg = _cfg([{
+        "handler": "CallbackHandlerMorpho",
+        "sender": "morpho_blue",
+        "signature": MORPHO_SIG,
+    }])
+    session = SimpleNamespace(ctx=ctx, signer=DEPLOYER)
+    instance_dict = {
+        "plasma_vault": instance.plasma_vault,
+        "access_manager": instance.access_manager,
+        "withdraw_manager": instance.withdraw_manager,
+        "fee_manager": instance.fee_manager,
+        "rewards_manager": instance.rewards_manager,
+        "price_manager": instance.price_manager,
+        "context_manager": instance.context_manager,
+        "initial_owner": instance.initial_owner,
+    }
+    report = verify(cfg, deploy_ctx, session, instance_dict, since_block=None, deployer=DEPLOYER)
+    print(f"birth block {birth}:\n" + _report_text(report), flush=True)
+    _require(report, "ok", "callback handlers registered", "the birth-block handler is in the scan")
+    _forbid(report, "fail", "missing callback handler", "bisection must not start after the clone block")
+    _require(report, "fail", "still holds OWNER", "the clone-block RoleGranted is in the scan")
+
