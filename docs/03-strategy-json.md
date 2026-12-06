@@ -121,7 +121,7 @@ Rehearsals encode `UniversalTokenSwapperWithVerificationFuse.enter` with `deploy
 | `sender` | the contract that calls back: an address, or a top-level context key such as `morpho_blue` |
 | `signature` | canonical callback signature, no spaces or parameter names: `onMorphoFlashLoan(uint256,bytes)` |
 
-Required pairs live in `deploy/callbacks.py::REQUIRED_CALLBACKS`; today: `MorphoFlashLoanFuse` → `CallbackHandlerMorpho` for `morpho_blue` on `onMorphoFlashLoan(uint256,bytes)`. Step `03b_callback_handlers` writes the entries (`FUSE_MANAGER_ROLE`), skipping any the vault already routes, and `--verify-only` reads them back from vault storage (the contract has no getter). See `strategies/example-wsteth-usdc-loop-base.json`.
+Required pairs live in `deploy/callbacks.py::REQUIRED_CALLBACKS`; today: `MorphoFlashLoanFuse` → `CallbackHandlerMorpho` for `morpho_blue` on `onMorphoFlashLoan(uint256,bytes)`. Step `03b_callback_handlers` writes the entries (`FUSE_MANAGER_ROLE`), skipping any the vault already routes (read from storage; the contract has no getter). `--verify-only` rebuilds the live map from `CallbackHandlerUpdated` since the clone and fails if it is not exactly the declared set: a later update overwrites, a zero handler removes, and an extra, missing, or mismatched entry is named. See `strategies/example-wsteth-usdc-loop-base.json`.
 
 ### `dependency_graph[]`
 

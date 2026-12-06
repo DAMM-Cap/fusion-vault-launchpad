@@ -252,7 +252,7 @@ Keep campaign files next to the strategies they reference (outside this reposito
 | every `roles.grants` present | a grant failed or RPC lag. Under Mode A, a grant whose account is the deployer is reported as renounced by the handoff only when `RoleRevoked` shows that revoke; a missing grant with no revoke stays skipped |
 | **every `price_feeds` asset returns a price from the vault's own oracle** | **the vault is broken** (deposits, withdrawals and accounting revert) |
 | **every derived dependency-graph edge present on-chain** | accounting does not cascade to the idle balance |
-| **every `callback_handlers[]` entry registered, read from vault storage** | the first flash loan reverts `HandlerNotFound()` |
+| **callback handlers match the strategy**: the live map rebuilt from `CallbackHandlerUpdated` since the clone (a later update overwrites, a zero handler removes) | an extra, missing, or mismatched handler. The failure names each offending `(sender, selector)` |
 | instant-queue params long enough for each fuse family | instant withdrawals through that entry revert |
 | substrate sets: expected ⊆ on-chain, every word canonical for typed encodings | the fuse ignores the word; the venue is dead |
 | total supply cap in underlying terms | cap off by the decimals offset |

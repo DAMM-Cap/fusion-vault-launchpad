@@ -13,7 +13,10 @@ from ipor_fusion.core.plasma_vault import PlasmaVault
 from ipor_fusion.core.withdraw_manager import WithdrawManager
 
 from deploy.encoders.feeds import build_get_source_of_asset_price, build_get_asset_price
-from deploy.callbacks import handler_from_slot_word, storage_slot_for
+from deploy.callbacks import (
+    CALLBACK_HANDLER_UPDATED, callback_map_problems, decode_callback_handler_updated,
+    live_callback_map, selector,
+)
 from deploy.encoders.substrates import encode_substrates, canonical_check
 from deploy.fuses import classify_fuses, fuse_set_row_problems, queue_param_problems
 from deploy.whitelist import read_fuse_statuses, whitelist_problems
@@ -336,26 +339,29 @@ def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None, d
         _warn(f"substrate mismatches: ok={sub_ok} warn={sub_warn}")
 
     # 6b. callback handlers — CRITICAL HAZARD POINT for flash-loan strategies.
-    # Read from the vault's storage (there is no getter): a missing handler passes
-    # every other check and reverts HandlerNotFound() on the first flash loan.
-    cb_entries = cfg.raw.get("callback_handlers", [])
-    if cb_entries:
-        cb_missing = []
-        for e in cb_entries:
-            try:
-                want = deploy_ctx.callback_handler(e["handler"]).lower()
-                sender = deploy_ctx.resolve_address(e["sender"])
-                word = session.ctx.web3.eth.get_storage_at(
-                    Web3.to_checksum_address(vault_addr), storage_slot_for(sender, e["signature"]))
-                got = handler_from_slot_word(word)
-                if got != want:
-                    cb_missing.append(f"{e['handler']} for {e['sender']}:{e['signature']} (on-chain {got})")
-            except Exception as ex:
-                cb_missing.append(f"{e.get('handler')}:{e.get('signature')} read failed: {ex}")
-        if not cb_missing:
-            _ok(f"all {len(cb_entries)} callback handlers registered (read from vault storage)")
+    # The contract has no getter. Reading only the keys the strategy names misses
+    # every extra handler: a second CallbackHandlerUpdated still left this row
+    # green ("all 1 callback handlers registered"). Rebuild the live map from
+    # those events. A later update overwrites; a zero handler removes the entry.
+    # Fail on any extra, missing, or mismatched (sender, selector), and name it.
+    try:
+        updates = _callback_handler_updates(session.ctx.web3, vault_addr, since_block)
+        live = live_callback_map(updates)
+        declared = _declared_callbacks(cfg, deploy_ctx)
+        problems = callback_map_problems(live, declared)
+        if problems:
+            for problem in problems:
+                _fail(_checksum_addresses(problem))
         else:
-            _fail(f"MISSING callback handlers — first flash loan would revert HandlerNotFound(): {cb_missing}")
+            _ok(
+                f"all {len(live)} callback handlers registered "
+                f"(rebuilt from CallbackHandlerUpdated)"
+            )
+    except Exception as ex:
+        _fail(
+            "callback handler audit could not read CallbackHandlerUpdated "
+            f"since the clone block: {ex}"
+        )
 
     # 7. total supply cap — DECIMALS-SAFE check. The cap is in SHARE units
     # (underlying decimals + offset); reading it back in human underlying terms
@@ -434,6 +440,46 @@ def verify(cfg, deploy_ctx, session, instance, since_block: int | None = None, d
     return report
 
 
+def _logs_since(w3, address: str, topics: list, since_block: int | None) -> list:
+    """Logs from `address` since the clone, oldest first.
+
+    `since_block` is the clone block when the caller knows it. Otherwise
+    binary-search for the first block where `address` has code, so an event in
+    that block is included and the scan does not start at genesis. A get_logs
+    range the node rejects is retried in a smaller window; at 1,000 blocks the
+    error is raised. Both the role row and the callback row use this: each
+    passes the contract that emitted the event, which is created in the clone.
+    """
+    address = Web3.to_checksum_address(address)
+    latest = int(w3.eth.block_number)
+    if since_block is not None:
+        start = since_block
+    else:
+        lo, hi = 0, latest
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if w3.eth.get_code(address, block_identifier=mid):
+                hi = mid
+            else:
+                lo = mid + 1
+        start = lo
+    logs: list = []
+    step = 100_000
+    while start <= latest:
+        end = min(start + step - 1, latest)
+        try:
+            logs += w3.eth.get_logs({
+                "address": address, "fromBlock": start, "toBlock": end, "topics": topics,
+            })
+            start = end + 1
+        except Exception:
+            if step <= 1_000:
+                raise
+            step //= 4
+    logs.sort(key=lambda item: (item["blockNumber"], item["logIndex"]))
+    return logs
+
+
 def _role_events(w3, access_manager: str, vault: str, since_block: int | None = None) -> list[tuple]:
     """RoleGranted / RoleRevoked since the vault was created, in order.
 
@@ -445,25 +491,7 @@ def _role_events(w3, access_manager: str, vault: str, since_block: int | None = 
     granted = Web3.keccak(text="RoleGranted(uint64,address,uint32,uint48,bool)").hex()
     revoked = Web3.keccak(text="RoleRevoked(uint64,address)").hex()
     granted, revoked = ("0x" + granted.removeprefix("0x"), "0x" + revoked.removeprefix("0x"))
-    latest = int(w3.eth.block_number)
-    lo, hi = (since_block, since_block) if since_block is not None else (0, latest)   # clone block, or search for it
-    while lo < hi:
-        mid = (lo + hi) // 2
-        if w3.eth.get_code(am, block_identifier=mid):
-            hi = mid
-        else:
-            lo = mid + 1
-    logs, start, step = [], lo, 100_000
-    while start <= latest:
-        end = min(start + step - 1, latest)
-        try:
-            logs += w3.eth.get_logs({"address": am, "fromBlock": start, "toBlock": end, "topics": [[granted, revoked]]})
-            start = end + 1
-        except Exception:
-            if step <= 1_000:
-                raise
-            step //= 4
-    logs.sort(key=lambda l: (l["blockNumber"], l["logIndex"]))
+    logs = _logs_since(w3, am, [[granted, revoked]], since_block)
     out = []
     for l in logs:
         t0 = "0x" + bytes(l["topics"][0]).hex().removeprefix("0x")
@@ -475,6 +503,37 @@ def _role_events(w3, access_manager: str, vault: str, since_block: int | None = 
         else:
             out.append(("revoked", role, account, None))
     return out
+
+
+def _declared_callbacks(cfg, deploy_ctx) -> list[dict]:
+    """Strategy callback entries resolved to addresses and a 4-byte selector."""
+    declared = []
+    for entry in cfg.raw.get("callback_handlers", []):
+        signature = entry["signature"]
+        declared.append({
+            "handler": str(deploy_ctx.callback_handler(entry["handler"])).lower(),
+            "sender": str(deploy_ctx.resolve_address(entry["sender"])).lower(),
+            "selector": "0x" + selector(signature).hex(),
+            "handler_name": entry["handler"],
+            "sender_name": entry["sender"],
+            "signature": signature,
+        })
+    return declared
+
+
+def _callback_handler_updates(
+    w3, vault: str, since_block: int | None,
+) -> list[tuple[str, str, str]]:
+    """CallbackHandlerUpdated on the vault since the clone, oldest first.
+
+    The event is emitted by the vault (PlasmaVaultBase is delegatecalled).
+    When `since_block` is unknown, the scan starts at the block the vault's
+    code appears.
+    """
+    topic = "0x" + Web3.keccak(text=CALLBACK_HANDLER_UPDATED).hex().removeprefix("0x")
+    logs = _logs_since(w3, vault, [topic], since_block)
+    return [decode_callback_handler_updated(item) for item in logs]
+
 
 
 _ADDR_RE = re.compile(r"0x[0-9a-fA-F]{40}")
