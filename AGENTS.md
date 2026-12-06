@@ -113,7 +113,8 @@ Each of these produced a check that now exists. Know why.
 - A universal swapper fuse was granted substrates in a **layout the fuse ignores**; every config check was green and the venue was dead. The loader enforces fuse family → encoding.
 - A public RPC stalled a live broadcast mid-sequence and hand-sent follow-ups raced nonces. Use a private RPC, run detached, and resume without `--force-restart`.
 - Every read-back check can be green on a vault that cannot be used: a substrate the fuse cannot act on, a market valued twice, a withdrawal path that cannot pay. The rehearsal stage (`--rehearse`) now deposits, executes every declared fuse, checks NAV after each batch and withdraws, on the fork, before anything is called verified.
-- A flash-loan vault passed every configuration check and reverted `HandlerNotFound()` on its first loop: nothing had registered the **callback handler** that routes Morpho's `onMorphoFlashLoan` back into the vault. The loader now refuses a `MorphoFlashLoanFuse` without its `callback_handlers[]` entry, step `03b` writes it, and verification reads it back from vault storage.
+- A flash-loan vault passed every configuration check and reverted `HandlerNotFound()` on its first loop: nothing had registered the **callback handler** that routes Morpho's `onMorphoFlashLoan` back into the vault. The loader now refuses a `MorphoFlashLoanFuse` without its `callback_handlers[]` entry, step `03b` writes it, and verification rebuilds the live handler map from `CallbackHandlerUpdated`.
+- A second callback handler registered mid-deploy still passed: the row read only the keys the strategy named and reported "all 1 callback handlers registered". The map is the event log, so a later update overwrites, a zero handler removes, and an extra, missing, or mismatched entry fails by name.
 
 ## 9. When you are unsure
 

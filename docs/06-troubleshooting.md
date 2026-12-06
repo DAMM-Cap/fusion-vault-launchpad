@@ -49,7 +49,8 @@ Symptoms first, then cause and fix.
 | `05_price_feeds` `CRITICAL HAZARD: assets unpriceable via vault oracle` | a valued asset has no source on the vault's own oracle and no fallback | fix the `price_feeds` entry (check the feed is live with `latestRoundData()`), re-run `--only-step 9` |
 | `WithdrawWindowLengthCannotBeZero` | attempted to set window 0 | leave `window_seconds: 0`; the deployer skips the call for instant-only |
 | Verification: `MISSING dependency-graph edges` | graph written incompletely | re-run `--only-step 8` |
-| Verification: `MISSING callback handlers`, or the Alpha's first flash loan reverts `HandlerNotFound()` `0x4bf4de4e` | `updateCallbackHandler` was never sent for that `(sender, selector)` | add / fix the `callback_handlers[]` entry, re-run `--only-step 7 --broadcast …`, then `--verify-only` |
+| Verification: `missing callback handler`, or the Alpha's first flash loan reverts `HandlerNotFound()` `0x4bf4de4e` | `updateCallbackHandler` was never sent for that `(sender, selector)`, or a later update cleared it | add / fix the `callback_handlers[]` entry, re-run `--only-step 7 --broadcast …`, then `--verify-only` |
+| Verification: `extra callback handler` or `mismatched callback handler` | a handler is registered for a `(sender, selector)` the strategy does not declare, or the handler address differs | clear it with `updateCallbackHandler(address(0), sender, selector)`, or add the intended entry to `callback_handlers[]`, then `--verify-only` |
 | Verification: `NON-CANONICAL … substrate` | words in a layout the fuse does not read | re-encode with the right encoding; re-grant |
 | Verification: `cap MISMATCH` | cap set in underlying decimals | use `total_supply_cap_underlying`; re-run `--only-step 3` |
 | Verification: `unexpected fuses on-chain` | a fuse present that is neither declared nor standard | investigate; if it is a newer standard fuse, add it to the context's `standard_fuses` |
