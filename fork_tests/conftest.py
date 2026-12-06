@@ -1,8 +1,9 @@
 """Shared anvil fork harness for the fork_tests/ suite.
 
-Not collected by the default `pytest` run (testpaths = tests). Every fork test
-is gated behind RUN_FORK_TESTS=1 and needs an archive RPC in ETH_RPC_URL (never
-commit the URL). From the repo root:
+Not collected unless ``RUN_FORK_TESTS=1``, including by ``pytest .``. The default
+``pytest`` run never sees this directory (``testpaths = tests``). A skip marker is
+too late: collection would already have imported the module. Every fork test
+needs an archive RPC in ``ETH_RPC_URL`` (never commit the URL). From the repo root:
 
     RUN_FORK_TESTS=1 ETH_RPC_URL=<mainnet archive RPC> \
         .venv/bin/python -m pytest fork_tests/ -q
@@ -62,17 +63,19 @@ class AnvilFork:
     chain_id: int
 
 
-def pytest_collection_modifyitems(config, items):
-    """Skip only the tests under fork_tests/ unless RUN_FORK_TESTS=1. A conftest
-    hook sees the whole session's items, so a run that collects the unit suite
-    alongside these (``pytest .``) must not have its real tests silently skipped."""
+def pytest_ignore_collect(collection_path, config):
+    """Do not import fork tests unless RUN_FORK_TESTS=1.
+
+    Only parent conftests are consulted for a path, so this hook drops the test
+    modules in this directory before they are imported. The directory itself is
+    not ignored (a directory cannot ignore itself), which is what loads this file.
+    """
     if os.environ.get("RUN_FORK_TESTS") == "1":
-        return
-    here = Path(__file__).parent
-    skip = pytest.mark.skip(reason="set RUN_FORK_TESTS=1 to clone against an anvil fork")
-    for item in items:
-        if here in Path(str(item.fspath)).parents:
-            item.add_marker(skip)
+        return None
+    name = collection_path.name
+    if name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py")):
+        return True
+    return None
 
 
 def _free_port() -> int:
