@@ -9,8 +9,8 @@ transaction must be accepted by the chain's ingress, so the planner needs both c
   `core/txpool/legacypool/legacypool.go`: `txMaxSize = 4 * txSlotSize` (128 KiB = 131,072 bytes), also
   used by op-geth and bor. Arbitrum's Nitro sequencer takes at most `MaxTxDataSize` = 95,000 bytes by default.
 
-The rows mirror DAMM-Cap/DeFi-Kit `src/funds/upgrade/batch/limits.ts` (`CHAIN_TX_LIMITS`), checked
-against the sources above on 2026-12-05. Only chains whose ceiling is published are listed. A chain with
+The rows were checked against the sources above on 2026-12-05. Only chains whose ceiling is published
+are listed. A chain with
 no row (HyperEVM: its byte ceiling is unconfirmed and it uses its 30 M big block) keeps the old
 block-gas split with no byte cap, and the planner says so.
 """
@@ -48,7 +48,7 @@ CHAIN_TX_LIMITS: dict[int, ChainTxLimits] = {
     8453: ChainTxLimits(EIP7825_TX_GAS_CAP, GETH_TX_MAX_SIZE, f"{_EIP7825}; {_OP_GETH}"),
     137: ChainTxLimits(EIP7825_TX_GAS_CAP, GETH_TX_MAX_SIZE, f"{_EIP7825}; {_BOR}"),
     # ArbOS 51 raised Arbitrum's per-transaction execution gas to 32 M; the tighter EIP-7825 value stays
-    # the conservative bound, as in DeFi-Kit.
+    # the conservative bound.
     42161: ChainTxLimits(EIP7825_TX_GAS_CAP, NITRO_MAX_TX_DATA_SIZE, f"{_EIP7825}; {_NITRO}"),
 }
 
