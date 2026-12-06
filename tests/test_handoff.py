@@ -180,7 +180,7 @@ def test_refuse_known_signer_reports_a_deployer_named_grant():
 
 
 def test_nonzero_guardian_floor_is_refused():
-    """A delayed guardian cannot updateTargetClosed (IL-8384/8394/9658). A
+    """A delayed guardian cannot updateTargetClosed. A
     matching grant delay must not make the floor acceptable.
     """
     raw = _raw(floors=[

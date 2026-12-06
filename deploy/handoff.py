@@ -208,7 +208,7 @@ def handoff_problems(raw: Mapping[str, Any], deployer: str | None = None) -> lis
         if role == GUARDIAN_ROLE_NAME and delay > 0:
             problems.append(
                 f"floor for GUARDIAN_ROLE is {delay}s; a non-zero guardian floor bricks the "
-                "emergency pause (a delayed guardian cannot updateTargetClosed, IL-8384/8394/9658). "
+                "emergency pause (a delayed guardian cannot updateTargetClosed). "
                 "Omit it, or set 0."
             )
         floor_for[role] = delay
@@ -240,7 +240,7 @@ def handoff_problems(raw: Mapping[str, Any], deployer: str | None = None) -> lis
             problems.append(
                 f"grant of GUARDIAN_ROLE to {grant.get('account')} has execution delay {delay}s; "
                 "a non-zero guardian delay bricks the emergency pause "
-                "(a delayed guardian cannot updateTargetClosed, IL-8384/8394/9658)"
+                "(a delayed guardian cannot updateTargetClosed)"
             )
         floor = floor_for.get(role)
         if floor is not None and delay < floor:
