@@ -55,9 +55,10 @@ if ! git cat-file -e "${base}^{commit}" 2>/dev/null || ! git merge-base --is-anc
   decide true "baseline ${base} is not an ancestor of HEAD"
 fi
 
-# Docs and markdown never change test behavior.
+# Docs and top-level markdown never change test behavior. Markdown below the root
+# is not excluded: spec_lint reads strategies/*.md.
 changed="$(git diff --name-only "$base" HEAD -- . \
-  ':(exclude,glob)**/*.md' ':(exclude,glob)docs/**')"
+  ':(exclude,glob)*.md' ':(exclude,glob)docs/**')"
 if [[ -n "$changed" ]]; then
   decide true "$(wc -l <<<"$changed" | tr -d ' ') code file(s) changed since ${base}"
 fi
