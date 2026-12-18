@@ -20,7 +20,7 @@ python -m pytest              # SDK-free; run locally before a PR (CI uses Pytho
 python tools/sdk_smoke.py     # runs steps through the pinned SDK on an in-memory node; run it after any SDK pin change
 ```
 
-The daily `main` run, and a manual dispatch of the same workflow, runs `pytest`, then validates every file under `strategies/` and `contexts/` against the schemas. A second job (`import-smoke`) installs the runtime dependencies, imports every module, answers `--help`, lints the example specs and runs `tools/sdk_smoke.py`, which catches an SDK release that changes the wrapper API the steps call (imports alone do not). Pull requests do not trigger that workflow; run the same commands locally and record them in the PR body.
+The daily `main` run, and a manual dispatch of the same workflow on `main`, runs `pytest`, then validates every file under `strategies/` and `contexts/` against the schemas. A second job (`import-smoke`) installs the runtime dependencies, imports every module, answers `--help`, lints the example specs and runs `tools/sdk_smoke.py`, which catches an SDK release that changes the wrapper API the steps call (imports alone do not). Pull requests do not trigger that workflow; run the same commands locally and record them in the PR body.
 
 ## Common contributions
 
@@ -65,7 +65,7 @@ A strategy that declares functional fuses needs `rehearsals/<name>.py` exposing 
 - Update the docs page that describes what you touched.
 - Do not commit anything under `.deploy-state/`, `.env`, or a real client's strategy files without their consent.
 
-CI on this fork runs on `main` once a day at 06:15 UTC, and when someone dispatches the `ci` workflow by hand. The scheduled run checks out `main`. A red daily run gets its own fix PR. GitHub disables scheduled workflows in a public repository after 60 days with no activity; re-enable `ci` from the Actions tab (open the workflow, then Enable workflow). This schedule is a DAMM-only divergence from upstream: do not offer it upstream, and keep that commit on top when rebasing onto IPOR-Labs.
+CI on this fork runs on `main` once a day at 06:15 UTC, and when someone dispatches the `ci` workflow on `main` by hand (`gh workflow run ci.yml --ref main`; a dispatch on any other ref is skipped). The scheduled run checks out `main`. A `changes` job first skips the run when no file outside `docs/` and `*.md` changed since the last run whose `changes` job succeeded; if that last run was red, it fails instead, so a red daily run stays red until code changes or someone dispatches with `-f force=true`. A red daily run gets its own fix PR. GitHub disables scheduled workflows in a public repository after 60 days with no activity; re-enable `ci` from the Actions tab (open the workflow, then Enable workflow). This schedule and `.github/scripts/nightly-changes.sh` are a DAMM-only divergence from upstream: do not offer them upstream, and keep that commit on top when rebasing onto IPOR-Labs.
 
 ## Reporting a problem
 
