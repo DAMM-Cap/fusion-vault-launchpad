@@ -1,8 +1,12 @@
 name: ci
 
 # DAMM fork only. Not offered upstream; keep this commit on top when rebasing
-# onto IPOR-Labs. CI runs on main once a day and on manual dispatch, not on
-# push or pull_request. PRs are verified locally; see CONTRIBUTING.md.
+# onto IPOR-Labs (with .github/scripts/nightly-changes.sh). CI runs on main at
+# most once a day and on manual dispatch, not on push or pull_request, and only
+# when code changed since the last run whose change gate succeeded; a red run
+# stays red without rerunning until code changes or a forced dispatch.
+# PRs are verified locally; see CONTRIBUTING.md.
+# Manual: `gh workflow run ci.yml --ref main [-f force=true]`; other refs are skipped.
 on:
   schedule:
     # 06:15 UTC. Offset from :00 because GitHub delays the top-of-hour cron
@@ -12,13 +16,47 @@ on:
     # job start and can drift from the run's head SHA, including between jobs.
     - cron: "15 6 * * *"
   workflow_dispatch:
+    inputs:
+      force:
+        description: run even if no code changed since the last completed ci run
+        type: boolean
+        default: false
+
+concurrency:
+  group: ci
+  cancel-in-progress: false
 
 # Least privilege for GITHUB_TOKEN: CI only reads the checkout.
 permissions:
   contents: read
 
 jobs:
+  changes:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Code changed since last ci run
+        id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force || 'false' }}
+          WORKFLOW_FILE: ci.yml
+          GATE_JOB: changes # this job's id; no `name:` or matrix, or the baseline lookup breaks
+        run: bash .github/scripts/nightly-changes.sh
+
   test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,6 +85,8 @@ jobs:
   import-smoke:
     # Installs the real runtime dependencies (including the SDK) and checks that
     # every module imports and the CLI answers --help. No chain access needed.
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
